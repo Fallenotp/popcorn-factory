@@ -379,10 +379,10 @@ byId("edit-plan").addEventListener("click", () => {
 });
 
 byId("go").addEventListener("click", () => {
-  byId("readback-title").textContent = "Example started";
+  byId("readback-title").textContent = "Preview finished";
   byId("readback-actions").hidden = true;
   byId("new-plan").hidden = false;
-  byId("start-feedback").textContent = "This shows what Go looks like. To start a real job, talk to Dot.";
+  byId("start-feedback").textContent = "Nothing started. To start a real job, talk to Dot.";
   byId("readback-title").focus();
 });
 
@@ -422,6 +422,7 @@ function showView(focusTitle) {
   if (current.id !== "films") pauseFilm();
   if (current.id !== "now") stopKernelReplay();
   if (focusTitle) {
+    byId("main").scrollTop = 0;
     window.scrollTo(0, 0);
     current.querySelector("h1").focus({ preventScroll: true });
   }

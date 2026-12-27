@@ -58,6 +58,7 @@
     </header>
 
     <main id="main">
+      <p class="preview-notice">Preview. This job is made up.</p>
       <section id="now" class="view" aria-labelledby="now-title">
         <header class="view-header" id="now-header">
           <h1 id="now-title" tabindex="-1">Popcorn Factory</h1>
@@ -99,7 +100,7 @@
           <div class="actions" id="readback-actions">
             <button class="action go" type="button" id="go">
               <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#raw-kernel"/></svg>
-              Go
+              Finish preview. No real job starts.
             </button>
             <button type="button" class="text-action" id="edit-plan">Edit plan</button>
           </div>
@@ -196,16 +197,16 @@
           </section>
         </div>
       </section>
+      <footer class="example">
+        <label for="example">Example data</label>
+        <select id="example">
+          <option value="0">Running</option>
+          <option value="1">Parked</option>
+          <option value="">Idle</option>
+          <option value="2">Finished</option>
+        </select>
+      </footer>
     </main>
-    <footer class="example">
-      <label for="example">Example data</label>
-      <select id="example">
-        <option value="0">Running</option>
-        <option value="1">Parked</option>
-        <option value="">Idle</option>
-        <option value="2">Finished</option>
-      </select>
-    </footer>
   </div>
 </body>
 </html>

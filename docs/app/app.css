@@ -38,7 +38,6 @@ svg { display: block; }
 }
 
 .sidebar {
-  grid-row: span 2;
   align-self: start;
   position: sticky;
   inset-block-start: 0;
@@ -60,7 +59,6 @@ svg { display: block; }
 .navigation a[aria-current] { font-weight: 700; text-decoration-thickness: 2px; }
 
 .example {
-  grid-column: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -81,6 +79,7 @@ svg { display: block; }
 }
 
 main { min-inline-size: 0; padding-block-start: 60px; }
+.preview-notice { margin-block-end: 8px; }
 .view { overflow-wrap: anywhere; }
 .view-header {
   display: flex;
@@ -387,22 +386,28 @@ textarea + label, form .actions { margin-block-start: 12px; }
 .planned dt { margin: 0; }
 
 @media (max-width: 1099px) {
-  :root {
-    --bottom-bar-clearance: calc(90px + env(safe-area-inset-bottom));
-    scroll-padding-block-end: var(--bottom-bar-clearance);
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    block-size: 100dvh;
+    padding: 0;
   }
-  .shell { display: block; padding: 0 24px var(--bottom-bar-clearance); }
-  .sidebar { position: static; padding-block: 12px; }
-  main { padding-block-start: 24px; }
+  .sidebar { display: contents; }
+  .brand { padding: 12px 24px; }
+  main {
+    grid-row: 2;
+    overflow-y: auto;
+    padding: 24px;
+    scroll-padding-block-end: 12px;
+  }
   .navigation {
-    position: fixed;
-    inset: auto 0 0;
-    z-index: 3;
+    grid-row: 3;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     justify-items: stretch;
     margin: 0;
     padding: 4px 0 max(4px, env(safe-area-inset-bottom));
     background: var(--bg);
+    border-block-start: 1px solid var(--muted);
   }
   .navigation a {
     padding-block: 3px;
@@ -422,9 +427,8 @@ textarea + label, form .actions { margin-block-start: 12px; }
 
 @media (max-width: 640px) {
   :root { --title-size: clamp(1.875rem, 1.35rem + 2vw, 2.85rem); }
-  .shell { padding-inline: 12px; }
-  .sidebar { padding-block: 10px 6px; }
-  main { padding-block-start: 10px; }
+  .brand { padding: 10px 12px 6px; }
+  main { padding-inline: 12px; padding-block-start: 10px; }
   .view-header { margin-block-end: 12px; }
   .view-header.has-action > div { flex-basis: 100%; }
   .canvas-grid { grid-template-columns: minmax(0, 1fr); gap: 24px; }
