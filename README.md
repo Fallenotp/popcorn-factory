@@ -6,7 +6,7 @@ You don't have to watch them. You get finished code, or a clear note saying what
 
 <p align="center"><img src="images/how-it-builds.svg" width="400" alt="A plan moves down six steps. You write a plan, Dot says it back, helpers build the parts, the gate tests them, the parts are joined, and a second AI checks the result. One part fails its test, goes back, and is fixed."></p>
 
-<sub>Picture not moving? Your device is set to reduce motion. See it move: [how it builds](images/moving/how-it-builds.svg), [the gate](images/moving/the-gate.svg), [where the pieces live](images/moving/where-the-pieces-live.svg).</sub>
+Picture not moving? Your device is set to reduce motion. [Watch all three pictures move](MOVING.md).
 
 ## What is it, in plain words?
 
