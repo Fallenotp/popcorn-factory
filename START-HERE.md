@@ -16,7 +16,7 @@ It plays a helper building a small temperature converter. You will see the gate 
 
 ## 2. Try the gate on your own copy (about five minutes)
 
-Press **Fork** at the top of this page on GitHub to get your own copy. A fork is public, so keep anything private out of it. Then follow [Try the gate in two minutes](README.md#try-the-gate-in-two-minutes) with your copy.
+Press **Fork** at the top of this page on GitHub to get your own copy. A fork is public, so keep anything private out of it. Then follow [the smoke test](README.md#smoke-test-tempconv) with your copy.
 
 ## 3. Have Dot build something
 

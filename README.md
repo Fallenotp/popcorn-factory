@@ -1,128 +1,109 @@
 # Popcorn Factory
 
-**You write down what you want built. A team of AI helpers builds it, and a strict checker makes sure it really works.**
+Write a spec and tests; AI helpers implement the parts on GitHub branches, and a deterministic script (`factory/gate.py`) decides whether each part passes.
 
-You don't have to watch them. You get finished code, or a clear note saying what went wrong.
+- [Interactive overview](https://fallenotp.github.io/popcorn-factory/): diagrams and a browser demo of the gate.
+- [Quickstart](START-HERE.md): try the gate on your computer without accounts or AI.
+- [UI mockups](https://fallenotp.github.io/popcorn-factory/app/): control-screen previews (no jobs run).
 
-| | |
-|---|---|
-| **[Look at the page](https://fallenotp.github.io/popcorn-factory/)** | Pictures, and a small game where you see what the gate does. Works on a phone. |
-| **[Try it](START-HERE.md)** | One command on your computer. No account and no AI. Takes about a minute. |
-| **[See the new screens](https://fallenotp.github.io/popcorn-factory/app/)** | A preview of the control screens we're designing. The job in it is made up, and nothing you press there starts real work. |
+<p align="center"><img src="images/moving/how-it-builds.svg" width="420" alt="Six-step build flow: plan, restatement, parallel helper builds, deterministic gate checks, repair loop, and secondary review."></p>
 
-<p align="center"><img src="images/moving/how-it-builds.svg" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
+## How it works
 
-## What is it
+- **Spec and tests:** What you want built and the commands that prove it.
+- **Dot:** OpenAI's AI agent, used here as the foreman. You talk to it in Slack; it assigns parts and its helpers push branches.
+- **Helpers:** Workers scoped to specific files.
+- **Gate (`factory/gate.py`):** Non-AI script that checks task scope, dependencies, integration, and test output.
+- **Bot (`factory/bot/`):** Optional runner that coordinates retries, repairs, and a second-vendor review pass.
 
-Think of a small factory that makes software.
+An agent claiming completion does not count; only passing checks do.
 
-- **You** bring the order: what you want, and how you'll know it works.
-- **Dot** is the foreman. Dot is OpenAI's AI agent, and you talk to it in Slack. It hands out the work.
-- **The helpers** are the workers. Each one gets one small part.
-- **The gate** is the inspector. It is a plain script with no AI in it, so nobody can talk it into a pass.
-- **The bot** runs the whole order for you, from your plan to "Done."
+## What it does
 
-The big idea: **an AI saying "it's done" doesn't count. Only a passed test counts.**
+- Splits work into scoped tasks with explicit file ownership and dependencies.
+- Has Dot restate the plan before implementation starts.
+- Rejects out-of-scope edits or failing tests with structured verdicts.
+- Integrates passing branches onto `factory/assembled` without touching `main`.
+- Supports a second-model review pass and bounded repair loops before stopping for a person.
+- Can record a finished web UI for inspection.
 
-## What can it do?
+## Fit
 
-- Split one plan into small parts and build several at the same time.
-- Make Dot say the plan back before anyone starts, so mix-ups are caught early.
-- Send a bad part back with the exact reason, so it can be fixed.
-- Stop a helper from changing files that aren't part of its job.
-- Remind Dot when the work goes quiet.
-- Put all the parts together and test the whole thing again.
-- Ask an AI from a different company to look for mistakes.
-- Order its own repair when that check finds a problem.
-- Film a finished web page, so you can see it working.
-- Stop and tell you when it's stuck, instead of trying forever.
+Good fit:
 
-It suits small programs, tools and web pages: anything where a test can say "yes, this works" or "no, it doesn't."
+- Small tools, libraries, or pages with objective tests.
+- Work that splits cleanly across files.
+- Teams already using Slack, GitHub, and a Mac that can stay awake for local runs.
 
-## Is it for you?
+Poor fit:
 
-| It's a good fit if | Skip it if |
-|---|---|
-| You can say how you'll know it works | You're still working out what you want |
-| The job splits into small parts | It's a one-minute change |
-| You want proof, not promises | "Does it look nice?" is the only test |
-| You already use Dot, Slack and GitHub | You don't want to set up those three |
-| You have a Mac that can stay awake | You want a one-click app |
+- Unclear specs or subjective "looks good" checks.
+- Trivial one-off edits.
+- Users who want a hosted, one-click app.
 
-**What it costs:** the gate runs on your own computer and uses no AI. Dot, and the second AI that checks the work, need your own accounts.
+Costs: the gate runs locally with no AI spend; Dot and any review model use your own accounts.
 
-## How it works, step by step
-
-Green is a step. Yellow is a question. Orange is a fix. Red means it stops and tells you.
+## Flow
 
 <p align="center">
-<img src="images/flow-1-plan.svg" width="400" alt="Chart 1. You write down what you want. The bot looks over the plan. If the plan is not clear and safe, it gets fixed and looked at again. The bot asks Dot to say it back. If Dot gets it wrong, the bot says what is wrong and asks again. If Dot gets it right, the bot tells Dot to start.">
-<img src="images/flow-2-build.svg" width="400" alt="Chart 2. The helpers build the parts. The gate tests each part. On a first miss, the helper fixes the part and the gate tests it again. On a second miss, we stop and tell you. When every part has passed, the gate puts the parts together.">
-<img src="images/flow-3-check.svg" width="400" alt="Chart 3. Every test runs again. If the parts do not work together, the bot plans a repair and goes back to box 2. If they do, a second AI looks for mistakes. If the work is good, it is done. If not, the bot plans a repair, up to three times. After that, we stop and tell you.">
+<img src="images/flow-1-plan.svg" width="400" alt="Plan validation and Dot restatement loop.">
+<img src="images/flow-2-build.svg" width="400" alt="Helper build, gate check, and single retry flow.">
+<img src="images/flow-3-check.svg" width="400" alt="Integration check, secondary review, and bounded repair loop.">
 </p>
 
-## Meet the gate
+## Gate checks
 
-Every part must answer five questions. One "no" and it goes back.
+<p align="center"><img src="images/the-gate.svg" width="400" alt="Five gate checks: in plan, dependencies met, file ownership respected, integration clean, tests passing."></p>
 
-<p align="center"><img src="images/the-gate.svg" width="400" alt="The gate asks: is this part in the plan, are the parts it needs finished, did it change only its own files, does it fit with the other parts, and does its test pass? The first try changed a file it did not own and is sent back. The second try passes."></p>
+A part must pass all five: in the plan, dependencies satisfied, only owned files modified, compatible with sibling parts, and tests green.
 
-## Where the pieces live
+## State and Slack setup
 
-Nothing important is kept in chat. The plan, the results and the finished code are all on GitHub, so every helper sees the same thing.
+Source of truth stays in GitHub (specs, branches, verdicts), not chat.
 
 <p align="center"><img src="images/moving/where-the-pieces-live.svg" width="420" alt="Slack carries the talking and GitHub holds the work. Your computer holds the bot and the gate. Slack holds your chat with Dot. GitHub is a shelf with the plan, the parts and the finished code. Dot and its helpers work on Dot's own computers."></p>
 
-## Ways to connect
+- **Manual (default):** Paste prompts into Slack yourself and run the gate locally. No extra tokens and no UI automation.
+- **API / CLI (optional, not included):** If your workspace allows it, wire nudges or status updates through an authorized Slack app, webhook, or CLI using explicit scopes. You supply that part.
+- **UI driving (`factory/bot/` and `factory/helper/`, experimental):** Types into the desktop Slack app with `cua-driver`. Nothing types unless you set up the bot, or start the reminder with `--send`. Only for local experiments. See [`factory/bot/EXPERIMENTAL.md`](factory/bot/EXPERIMENTAL.md).
 
-Whichever way you come in, the same gate checks the work.
-
-| Way in | Today |
+| Entry point | Status |
 |---|---|
-| Slack | Works. You talk to Dot. |
-| Terminal | Works. Set commands such as `status` and `stop`, from [`factory/bot/kit/popcorn_door.py`](factory/bot/kit/popcorn_door.py). |
-| Orca | Works. You give your plan to the bot in a chat. |
-| Any AI that can push to GitHub | It can build parts, because the gate never asks who wrote them. Only Dot has been tried, and starting a job still goes through Dot. |
-| Chat with Dot from the terminal | Not built yet. |
-| MCP, for other AI apps and code editors | Not built yet. |
+| Slack + manual/Dot | Working |
+| CLI controls (`factory/bot/kit/popcorn_door.py`) | Working, once the bot is set up |
+| Orca | Working, once the bot is set up |
+| Any Git-pushing agent | Compatible with the gate; only Dot has been tried, and startup still assumes Dot |
+| Terminal chat with Dot | Planned |
+| MCP server | Planned |
 
 ---
 
-# The details
+## Setup
 
-Everything below is for the person setting it up.
+Requirements:
 
-## What you need
+- Fork of this repo. A fork is public, so keep anything private out of it.
+- Dot in Slack with read/push access to your fork.
+- Python 3.11+ and Git.
+- Optional: macOS Slack desktop app + `cua-driver` (experimental bot/reminders only), plus a second-vendor review CLI.
 
-| Thing | What for |
-|---|---|
-| Your own copy of this repo | Holds the plan, the results and the finished code |
-| Dot, in a Slack chat, able to read and push to your copy | Hands out and does the building |
-| Python 3.11 or newer, and Git | Runs the gate |
-| A Mac with the Slack app open, and `cua-driver` | Only for the reminder and the bot, which type into Slack for you |
-| An AI from another company, as a command you can run | Only for the bot's last check |
+### Modes
 
-## Two ways to run it
+- **Manual:** Send the prompts yourself and run `factory/gate.py`.
+- **Bot:** Adds automated waiting, repairs, and review. Expects three pieces not committed here: a review command, a guard policy, and your config (see [`factory/bot/README.md`](factory/bot/README.md)).
 
-**By hand.** You type two messages to Dot and run the gate yourself. Start here.
+### Smoke test (tempconv)
 
-**With the bot.** The bot does those steps, waits, reviews and repairs. It needs more setup, and three pieces it uses are not in this repo: a command that asks the second AI for a review, the general guard that limits what the bot may do, and your own settings file. [The bot's page](factory/bot/README.md) lists them.
+1. Fork, clone, and open the working branch:
 
-## Try the gate in two minutes
-
-The repo comes with a small example: a temperature converter in three parts. The tests are written. The code isn't, because that's the helpers' job.
-
-1. Make your own copy of this repo on GitHub and clone it.
-2. Make the branch the factory works on:
-
-   ```
+   ```bash
    git switch -c factory/popcorn-line
    git push -u origin factory/popcorn-line
    ```
 
-3. Play helper. Make a branch for the first part, and leave the work out on purpose:
+2. Push an intentionally incomplete part branch:
 
-   ```
+   ```bash
    git switch -c dot/tc-convert
    echo "# not done yet" > factory/builds/tempconv/tempconv/convert.py
    git add -A
@@ -131,19 +112,19 @@ The repo comes with a small example: a temperature converter in three parts. The
    git switch factory/popcorn-line
    ```
 
-4. Run the gate, then read what it decided:
+3. Run the gate and inspect the verdict:
 
-   ```
+   ```bash
    python3 factory/gate.py poll --repo .
    git pull
    cat factory/verdicts/tc-convert.json
    ```
 
-It says `REFUSED` and gives the reason. Before you use this copy with Dot, [clear away the practice part](START-HERE.md#3-have-dot-build-something). To have Dot build the real thing, follow [How to use Popcorn Factory](factory/HOW-TO-USE-POPCORN.md).
+Expected result: `REFUSED`. [Clean up the practice task](START-HERE.md#3-have-dot-build-something) before real runs. The full workflow is in [`factory/HOW-TO-USE-POPCORN.md`](factory/HOW-TO-USE-POPCORN.md).
 
-## What a plan looks like
+## Task format
 
-A plan is one folder and a few rows. The folder holds `SPEC.md`, which says what each part must do, and `tests/`, written before the build starts. Each part is one row in [`factory/tasks.json`](factory/tasks.json):
+Specs and pre-written tests live under a build folder (`SPEC.md`, `tests/`); tasks live in [`factory/tasks.json`](factory/tasks.json):
 
 ```json
 {
@@ -155,40 +136,34 @@ A plan is one folder and a few rows. The folder holds `SPEC.md`, which says what
 }
 ```
 
-`needs` lists the parts that must pass first. `files` lists the only files this part may change.
+## Verdicts
 
-## What the gate decides
-
-| Word | Meaning |
+| Verdict | Meaning |
 |---|---|
-| `PASSED` | The part met every rule. It is kept. |
-| `REFUSED` | Something failed. The file says what. The helper can fix it and push again. |
-| `PARKED` | Two different tries failed. The gate stops and waits for a person. |
+| `PASSED` | All checks passed. |
+| `REFUSED` | Failed a check; helper can fix and re-push. |
+| `PARKED` | Two different tries failed; needs human intervention. |
 
-When every part has passed, the gate joins them, runs all the tests again, and puts the result on the branch `factory/assembled`. Your `main` branch isn't touched.
+Gate rules are read from the line branch, not helper branches.
 
-The rules are read from the line branch, never from a helper's branch, so a helper can't loosen its own rules.
+## Caveats
 
-## Good to know
+- Tests define the ceiling; verify outputs yourself.
+- `factory/gate.py` executes helper code locally. On macOS the internet is blocked during tests, but this is not full sandboxing. Only allow trusted agents.
+- The gate only judges while it is running.
+- Keep secrets and sensitive data out of `SPEC.md` and task branches.
+- Prompting Dot to wait for GO is advisory, not enforced.
 
-- **It is only as good as the tests.** The gate proves what the tests check, and nothing more. Try the result yourself before you rely on it.
-- **The gate runs the helpers' code on your computer.** On a Mac it blocks the internet during a test, but it isn't fully sealed off. Only let agents you trust push to your copy.
-- **The gate must be running.** If nobody runs it, nothing passes.
-- **Dot can start early.** Waiting for your GO is an instruction, not a lock.
-- **Keep secrets out of the plan.** Every helper can read it.
+## Layout
 
-## Find your way around
-
-| Place | What's there |
-|---|---|
-| [`factory/HOW-TO-USE-POPCORN.md`](factory/HOW-TO-USE-POPCORN.md) | The full guide, from plan to finished code |
-| [`factory/README.md`](factory/README.md) | What head Dot follows |
-| [`factory/AGENTS.md`](factory/AGENTS.md) | What each helper follows |
-| [`factory/gate.py`](factory/gate.py) | The gate |
-| [`factory/helper/`](factory/helper/README.md) | The reminder and the alarm |
-| [`factory/bot/`](factory/bot/README.md) | The bot |
-| [`factory/builds/`](factory/builds) | One folder for each thing being built |
-| [`PLAYBOOK.md`](PLAYBOOK.md) | Popcorn's playbook: general advice for running a team of coding agents with any AI |
+- [`factory/HOW-TO-USE-POPCORN.md`](factory/HOW-TO-USE-POPCORN.md): end-to-end guide
+- [`factory/README.md`](factory/README.md): Dot instructions
+- [`factory/AGENTS.md`](factory/AGENTS.md): helper rules
+- [`factory/gate.py`](factory/gate.py): gate implementation
+- [`factory/helper/`](factory/helper/README.md): reminders and alarms
+- [`factory/bot/`](factory/bot/README.md): bot runner
+- [`factory/builds/`](factory/builds): build targets
+- [`PLAYBOOK.md`](PLAYBOOK.md): multi-agent notes
 
 ## Licence
 
