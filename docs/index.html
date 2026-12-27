@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Write a plan. AI helpers build the parts. A gate tests each part before it goes in.">
+  <title>Popcorn Factory</title>
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="page.css">
+  <style>
+    .hero-media[data-motion] :is(.hero-raw, .hero-building, .hero-pop, .hero-passed) {
+      animation-duration: 5s;
+    }
+
+    @keyframes hero-building {
+      0% { visibility: visible; }
+      40%, 100% { visibility: hidden; }
+    }
+    @keyframes hero-passed {
+      0% { visibility: hidden; }
+      40%, 100% { visibility: visible; }
+    }
+    @keyframes hero-wobble {
+      0%, 40%, 100% { transform: rotate(0); }
+      20% { transform: rotate(5deg); }
+    }
+    @keyframes hero-pop {
+      0%, 39.99% { opacity: 0; transform: scale(.76); }
+      40% { opacity: 1; transform: scale(.76); }
+      45% { transform: scale(1.07); }
+      50%, 100% { transform: scale(1); }
+    }
+  </style>
+  <script src="page.js" defer></script>
+</head>
+<body>
+  <svg class="shape-library" width="0" height="0" aria-hidden="true" focusable="false">
+    <defs>
+      <clipPath id="kernel" clipPathUnits="objectBoundingBox">
+        <path id="kernel-shape" transform="matrix(.038 0 0 .032 .496 .49)" d="M-12-3C-14-10-10-15-3-15C4-16 12-13 13-7C14 0 9 8 4 14Q2 17 0 14C-5 11-10 4-12-3Z"/>
+      </clipPath>
+      <symbol id="raw-kernel" viewBox="0 0 1 1">
+        <use href="#kernel-shape" class="kernel-ring"/>
+        <g clip-path="url(#kernel)">
+          <rect width="1" height="1" fill="var(--kernel)"/>
+          <path fill="var(--ink)" opacity=".18" d="M0 .44Q.5 .58 1 .44V1H0Z"/>
+          <path fill="var(--bg)" opacity=".82" d="M0 .76Q.5 .89 1 .76V1H0Z"/>
+        </g>
+        <use href="#kernel-shape" class="kernel-edge"/>
+        <path class="kernel-highlight" d="M.16 .29Q.22 .13 .4 .13"/>
+      </symbol>
+      <symbol id="refused-kernel" viewBox="0 0 1 1">
+        <g clip-path="url(#kernel)">
+          <rect width="1" height="1" fill="none"/>
+          <path fill="var(--accent)" d="M0 .23H1V1H0Z"/>
+        </g>
+        <path d="M.38 .42l.25 .25m0-.25-.25 .25" class="refusal-mark"/>
+      </symbol>
+      <symbol id="popped" viewBox="0 0 120 120">
+        <path class="popped-shape" d="M22 82C7 77 8 57 20 50C11 36 23 21 38 23C40 7 63 2 74 19C89 12 106 25 104 42C120 51 119 70 105 78C111 96 90 109 76 102C63 118 40 113 34 100C24 98 19 90 22 82Z"/>
+        <path class="pass-check" d="M45 59L55 69L76 49"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <header class="hero">
+    <div class="wrap">
+      <p class="wordmark"><span class="kernel-dot" aria-hidden="true"></span>Popcorn Factory</p>
+      <div class="hero-main">
+        <div class="hero-copy">
+          <h1>Write a plan.<br>Get it built.</h1>
+          <p>AI helpers build it. A gate tests every part.</p>
+          <div class="actions">
+            <a class="kernel-action" data-ui href="#gate"><svg viewBox="0 0 1 1" aria-hidden="true"><use href="#raw-kernel"/></svg>Try the gate</a>
+            <a class="text-action" href="https://github.com/Fallenotp/popcorn-factory">GitHub</a>
+          </div>
+        </div>
+        <figure class="hero-media" data-motion="auto">
+          <svg id="hero-kernel" class="hero-kernel" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+            <use class="hero-raw" href="#raw-kernel" x="20" y="17" width="80" height="88"/>
+            <use class="hero-pop" href="#popped"/>
+          </svg>
+          <figcaption class="hero-verdict">
+            <span class="hero-building">Building</span>
+            <span class="hero-passed">PASSED</span>
+          </figcaption>
+          <button class="kernel-action hero-play" type="button" data-ui aria-label="Play kernel animation" aria-controls="hero-kernel" hidden>Play</button>
+        </figure>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="intro section" id="what" aria-labelledby="what-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="what-title" data-rise>What it is</h2>
+          <div class="short-copy" data-rise>
+            <p>You write what you want and how to tell it works.</p>
+            <p>Dot, an AI you talk to in Slack, hands out the work.</p>
+            <p>AI helpers each build a small part.</p>
+            <p>A gate with no AI tests each part against your plan.</p>
+          </div>
+        </div>
+        <figure class="intro-photo" data-rise>
+          <img class="kernel-photo" src="page-assets/web/popcorn-kernels-34913464381.jpg" width="1100" height="733" loading="lazy" alt="A close-up of raw yellow popcorn kernels">
+        </figure>
+      </div>
+    </section>
+
+    <section class="gate section" id="gate" aria-labelledby="gate-title">
+      <div class="wrap">
+        <h2 id="gate-title" data-rise>Be the gate</h2>
+        <p class="lede" data-rise>A helper hands in part of a temperature converter. Pick what they sent.</p>
+        <div class="gate-demo" hidden>
+          <div class="gate-result" data-state="waiting" data-rise>
+            <svg class="part" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
+              <use class="raw" href="#raw-kernel" x="12" y="8" width="96" height="104"/>
+              <use class="refused" href="#refused-kernel" x="12" y="8" width="96" height="104"/>
+              <use class="popped" href="#popped"/>
+            </svg>
+            <div class="verdict" role="status" aria-atomic="true">
+              <p class="verdict-word">Waiting</p>
+              <p class="verdict-reason">Choose a hand-in to check.</p>
+            </div>
+          </div>
+          <div class="gate-control" data-rise>
+            <div class="choices" role="group" aria-label="What did the helper hand in?">
+              <button type="button" data-try="pass" aria-pressed="false">Did the job</button>
+              <button type="button" data-try="test-file" aria-pressed="false">Changed the test</button>
+              <button type="button" data-try="other-file" aria-pressed="false">Touched a file outside the job</button>
+              <button type="button" data-try="check" aria-pressed="false">The tests fail</button>
+            </div>
+            <button class="text-action reset" type="button">Start again</button>
+          </div>
+        </div>
+        <div class="gate-fallback" data-rise>
+          <p><strong>PASSED.</strong> The job met every rule. The gate keeps the part.</p>
+          <p><strong>REFUSED.</strong> The helper changed a test or another file outside the job, or the check failed. The helper can fix the part and try again.</p>
+          <p><strong>PARKED.</strong> Two different tries failed. A person takes a look.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="how section" id="how" aria-labelledby="how-title">
+      <div class="wrap diagram-layout">
+        <div class="diagram-copy">
+          <h2 id="how-title" data-rise>How it works</h2>
+          <p class="lede" data-rise>Follow a temperature converter built in three parts.</p>
+          <ol class="build-stages kernel-list" aria-label="Build stages" data-rise>
+            <li data-start="0"><strong>Plan.</strong> Write what you want and how to test it.</li>
+            <li data-start="1.35"><strong>Say it back.</strong> Dot tells you what it understood.</li>
+            <li data-start="2.55"><strong>Build.</strong> Each helper makes one part.</li>
+            <li data-start="4.43"><strong>Test.</strong> The gate sends back any part that fails.</li>
+            <li data-start="11.70"><strong>Join.</strong> The gate puts the passed parts together.</li>
+            <li data-start="12.27"><strong>Review.</strong> With the bot, a second AI checks the result.</li>
+          </ol>
+          <button class="text-action diagram-control" type="button" aria-controls="factory" aria-label="Play how it works" hidden>Play</button>
+        </div>
+        <figure id="factory" class="diagram" data-rise>
+          <img src="pictures/how-it-builds.svg" width="400" height="690" loading="lazy" alt="Six stages of the build. The gate refuses one kernel, sends it back for a fix, and passes it on the next try.">
+        </figure>
+      </div>
+    </section>
+
+    <section class="where section" id="where" aria-labelledby="where-title">
+      <div class="wrap diagram-layout">
+        <div class="places diagram-copy">
+          <h2 id="where-title" data-rise>Where the pieces live</h2>
+          <dl data-rise>
+            <div><dt>Your computer</dt><dd>The gate, the bot, the reminder and the alarm.</dd></div>
+            <div><dt>Slack</dt><dd>Your chat with Dot.</dd></div>
+            <div><dt>GitHub</dt><dd>Your plan, task list, results and finished code.</dd></div>
+            <div><dt>Dot and the helpers</dt><dd>They build the parts and send them to GitHub.</dd></div>
+          </dl>
+          <button class="text-action diagram-control" type="button" aria-controls="locations-figure" aria-label="Play where the pieces live" hidden>Play</button>
+        </div>
+        <figure id="locations-figure" class="diagram" data-rise>
+          <img src="pictures/where-pieces-a.svg" width="400" height="639" loading="lazy" alt="The plan goes from your computer to GitHub. Dot gets the start message in Slack. The gate checks the parts, and the passed parts stay on GitHub.">
+        </figure>
+      </div>
+    </section>
+
+    <section class="connect section" id="connect" aria-labelledby="connect-title">
+      <div class="wrap">
+        <h2 id="connect-title" data-rise>Ways to connect</h2>
+        <p class="lede" data-rise>The same gate checks the work whichever way you start.</p>
+        <div class="connection-options" data-rise>
+          <h3>Works now</h3>
+          <dl class="available">
+            <div><dt>Slack</dt><dd>Talk to Dot in Slack.</dd></div>
+            <div><dt>Command line</dt><dd>Run it from a terminal.</dd></div>
+            <div><dt>Orca</dt><dd>Give your plan to the bot in Orca.</dd></div>
+          </dl>
+        </div>
+        <div class="connection-later" data-rise>
+          <p>Any AI that can send code to GitHub can build a part. Only Dot has been tried. Dot still starts the job.</p>
+          <h3>Not built yet</h3>
+          <ul class="kernel-list">
+            <li><strong>Chat from a terminal.</strong> Send a message to Dot in Slack from a Mac.</li>
+            <li><strong>MCP.</strong> A plug that lets other AI apps run the same commands.</li>
+            <li><strong>Tyroflow and other code editors.</strong> Connect through MCP.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="fit section" id="fit" aria-labelledby="fit-title">
+      <div class="wrap">
+        <h2 id="fit-title" data-rise>Is it for you?</h2>
+        <div class="split fit-columns">
+          <div data-rise>
+            <h3>Good fit</h3>
+            <ul class="kernel-list">
+              <li>You can say how you’ll know it works.</li>
+              <li>The job splits into small parts.</li>
+              <li>You want to see proof that it works.</li>
+              <li>You already use Dot, Slack and GitHub.</li>
+              <li>You have a Mac that can stay awake.</li>
+            </ul>
+          </div>
+          <div data-rise>
+            <h3>Skip it</h3>
+            <ul class="kernel-list">
+              <li>You’re still working out what you want.</li>
+              <li>It’s a one-minute change.</li>
+              <li>“Does it look nice?” is the only test.</li>
+              <li>You don’t want to set up those three tools.</li>
+              <li>You want a one-click app.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="needs section" id="needs" aria-labelledby="needs-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="needs-title" data-rise>What you need</h2>
+          <ul class="kernel-list" data-rise>
+            <li>A copy of the project on GitHub.</li>
+            <li>Dot in Slack, with access to your copy.</li>
+            <li>A Mac for the reminder and the bot.</li>
+          </ul>
+        </div>
+        <div class="limits" data-rise>
+          <h3>Honest limits</h3>
+          <div class="limits-list">
+            <details><summary>What does a pass prove?</summary><p>Only what the tests in your plan check.</p></details>
+            <details><summary>When does a person step in?</summary><p>The gate sets the part aside after two different tries fail.</p></details>
+            <details><summary>Is there a licence?</summary><p>The repository has no licence yet.</p></details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="details section" id="details" aria-labelledby="details-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="details-title" data-rise>The details</h2>
+          <p data-rise>Each part gets one row in the task list. Here’s the converter’s first part.</p>
+          <pre data-rise><code>{
+  "id": "tc-convert",
+  "title": "Convert Celsius and Fahrenheit",
+  "needs": [],
+  "files": ["factory/builds/tempconv/tempconv/convert.py"],
+  "done": "the command that proves it works"
+}</code></pre>
+          <p><code>needs</code> names parts that must pass first. <code>files</code> lists what the helper can change.</p>
+          <p>A plan for the bot also needs <a href="https://github.com/Fallenotp/popcorn-factory/blob/main/factory/HOW-TO-USE-POPCORN.md#2-cut-it-into-tasks">twelve short answers for each part</a>.</p>
+        </div>
+        <div class="technical" data-rise>
+          <h3>Gate words</h3>
+          <dl>
+            <div><dt>PASSED</dt><dd>It met every rule. Keep it.</dd></div>
+            <div><dt>REFUSED</dt><dd>Something failed. Send it back with the reason.</dd></div>
+            <div><dt>PARKED</dt><dd>Two different tries failed. Ask a person to look.</dd></div>
+          </dl>
+          <h3>The 12 commands</h3>
+          <ul class="command-list" aria-label="Command names">
+            <li><code>check</code></li><li><code>publish</code></li><li><code>ask</code></li><li><code>answer</code></li>
+            <li><code>go</code></li><li><code>result</code></li><li><code>review</code></li><li><code>resume</code></li>
+            <li><code>status</code></li><li><code>stop</code></li><li><code>video</code></li><li><code>wait</code></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="close section" id="get" aria-labelledby="get-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="get-title" data-rise>Get Popcorn Factory</h2>
+          <p data-rise>The GitHub repo has the guide and the three-part temperature converter to try.</p>
+          <a class="kernel-action" data-ui data-rise href="https://github.com/Fallenotp/popcorn-factory"><svg viewBox="0 0 1 1" aria-hidden="true"><use href="#raw-kernel"/></svg>Get it on GitHub</a>
+        </div>
+        <figure class="close-photo" data-rise>
+          <img class="kernel-photo" src="page-assets/web/cheesy-popcorn.jpg" width="1100" height="825" loading="lazy" alt="A close-up of cheesy popcorn">
+        </figure>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap footer-inner">
+      <p class="wordmark"><span class="kernel-dot" aria-hidden="true"></span>Popcorn Factory</p>
+      <details class="credits">
+        <summary>Picture credits</summary>
+        <ul>
+          <li><a href="https://commons.wikimedia.org/w/index.php?curid=201419109">Popcorn Kernels (34913464381)</a> by Jazmin Oteo. <a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>. Displayed in a kernel crop.</li>
+          <li><a href="https://wordpress.org/photos/photo/26622784b4/">Cheesy popcorn</a> by Topher. <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>. Displayed in a kernel crop.</li>
+        </ul>
+      </details>
+    </div>
+  </footer>
+</body>
+</html>

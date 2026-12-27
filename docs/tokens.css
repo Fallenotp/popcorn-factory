@@ -1,0 +1,16 @@
+/* Shared by the page and the interface. Colours come from the subject: kernel, box, hull, pass stamp. */
+:root {
+  --bg: #ffffff;
+  --surface: #f3f1ec;
+  --ink: #23180f;
+  --muted: #5f5348;
+  --kernel: #f7c325;   --kernel-ink: #23180f;
+  --accent: #c8102e;   --accent-ink: #ffffff;
+  --pass: #1f7a4d;     --pass-ink: #ffffff;
+  --step-small: clamp(0.8125rem, 0.79rem + 0.1vw, 0.875rem);
+  --step-body: clamp(1.0625rem, 1rem + 0.25vw, 1.1875rem);
+  --step-lead: clamp(1.25rem, 1.1rem + 0.7vw, 1.625rem);
+  --step-head: clamp(2rem, 1.3rem + 3.2vw, 4rem);
+  --step-display: clamp(2.5rem, 1.2rem + 6vw, 7rem);
+  --font: "Jost", system-ui, sans-serif;
+}

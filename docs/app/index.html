@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Popcorn Factory</title>
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="app.css">
+  <style>
+    @font-face {
+      font-family: Jost;
+      src: url("../pictures/jost-latin.woff2") format("woff2");
+      font-style: normal;
+      font-weight: 400 700;
+      font-display: swap;
+    }
+
+    :is(h1, h2[tabindex]):focus-visible { outline: 2px solid var(--ink); }
+    .part[data-state="building"] .kernel-mark { rotate: none; }
+  </style>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="shape-library" aria-hidden="true">
+    <defs>
+      <path id="kernel-shape" d="M20 53C7 22 31 8 60 8S113 22 100 53C91 75 80 92 68 108Q60 118 52 108C40 92 29 75 20 53Z"/>
+      <clipPath id="kernel-clip"><use href="#kernel-shape"/></clipPath>
+      <g id="raw-kernel">
+        <use class="kernel-ring" href="#kernel-shape"/>
+        <use class="kernel-body" href="#kernel-shape" fill="var(--kernel)"/>
+        <g class="kernel-tone" clip-path="url(#kernel-clip)">
+          <path fill="var(--ink)" opacity=".18" d="M0 56Q60 69 120 56V120H0Z"/>
+          <path fill="var(--bg)" opacity=".82" d="M0 92Q60 101 120 92V120H0Z"/>
+        </g>
+        <use class="kernel-edge" href="#kernel-shape" fill="none"/>
+        <path class="kernel-highlight" d="M24 34Q31 20 49 19"/>
+      </g>
+      <path id="refused-kernel" class="kernel-edge" fill="var(--accent)" d="M20 53Q14 40 21 32H99Q106 40 100 53C91 75 80 92 68 108Q60 118 52 108C40 92 29 75 20 53Z"/>
+      <g id="popped-kernel">
+        <path class="kernel-edge" fill="var(--bg)" d="M22 82C7 77 8 57 20 50C11 36 23 21 38 23C40 7 63 2 74 19C89 12 106 25 104 42C120 51 119 70 105 78C111 96 90 109 76 102C63 118 40 113 34 100C24 98 19 90 22 82Z"/>
+        <path class="stamp" d="M45 59L55 69L76 49"/>
+      </g>
+    </defs>
+  </svg>
+  <div class="shell">
+    <header class="sidebar">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 120 120" aria-hidden="true"><use href="#raw-kernel"/></svg>
+        <span>Popcorn Factory</span>
+      </div>
+      <nav class="navigation" aria-label="Factory">
+        <a href="#now" aria-current="page">Now</a>
+        <a href="#start">Start</a>
+        <a href="#breaking"><span class="nav-wide">Keeps breaking</span><span class="nav-short">Breaks</span></a>
+        <a href="#films">Films</a>
+        <a href="#connect">Connect</a>
+      </nav>
+    </header>
+
+    <main id="main">
+      <section id="now" class="view" aria-labelledby="now-title">
+        <header class="view-header" id="now-header">
+          <h1 id="now-title" tabindex="-1">Popcorn Factory</h1>
+          <noscript>
+            <p>This is an example of Popcorn Factory. You write a plan, AI helpers build the parts, and a gate tests them. Turn on JavaScript to try the example.</p>
+            <a class="text-action" href="https://github.com/Fallenotp/popcorn-factory">See the project on GitHub</a>
+          </noscript>
+        </header>
+        <div id="now-grid"></div>
+      </section>
+
+      <section id="start" class="view" aria-labelledby="start-title" hidden>
+        <header class="view-header">
+          <h1 id="start-title" tabindex="-1">Start a job</h1>
+          <p>Write what you want and how to check it.</p>
+        </header>
+        <div class="canvas-grid" id="plan-draft">
+          <form id="plan-form" class="panel wide" novalidate>
+            <label for="plan-build">What should it build?</label>
+            <textarea id="plan-build" rows="2" maxlength="600" required aria-describedby="build-help plan-error"></textarea>
+            <label for="plan-test">How will you know it works?</label>
+            <textarea id="plan-test" rows="2" maxlength="600" aria-describedby="test-help plan-error"></textarea>
+            <p id="plan-error" class="error" role="alert"></p>
+            <div class="actions">
+              <button class="action" type="submit">Check plan</button>
+              <button class="text-action" type="button" id="sample-plan">Use example</button>
+            </div>
+          </form>
+          <aside class="panel narrow plan-guide">
+            <h2>A plan Dot can check</h2>
+            <p id="build-help">Write one part per line.</p>
+            <p id="test-help">Put each test on the matching line. Leave a blank line for a missing test.</p>
+            <p>Dot starts the real job after reading the plan back.</p>
+          </aside>
+        </div>
+        <section class="parts-field plan-field" id="readback" aria-labelledby="readback-title" hidden>
+          <h2 id="readback-title" tabindex="-1">Read your plan back</h2>
+          <ol class="plan-parts" id="plan-parts" role="list"></ol>
+          <div class="actions" id="readback-actions">
+            <button class="action go" type="button" id="go">
+              <svg viewBox="0 0 120 120" aria-hidden="true"><use href="#raw-kernel"/></svg>
+              Go
+            </button>
+            <button type="button" class="text-action" id="edit-plan">Edit plan</button>
+          </div>
+          <p id="start-feedback" role="status"></p>
+          <button type="button" class="text-action" id="new-plan" hidden>Write another plan</button>
+        </section>
+      </section>
+
+      <section id="breaking" class="view" aria-labelledby="breaking-title" hidden>
+        <header class="view-header">
+          <h1 id="breaking-title" tabindex="-1">Keeps breaking</h1>
+          <p id="break-scope"></p>
+        </header>
+        <div class="canvas-grid">
+          <section class="panel full" aria-labelledby="causes-title">
+            <h2 id="causes-title">Causes</h2>
+            <div id="cause-list"></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="films" class="view" aria-labelledby="films-title" hidden>
+        <header class="view-header">
+          <h1 id="films-title" tabindex="-1">Films</h1>
+          <p id="film-scope"></p>
+        </header>
+        <div id="film-content" hidden>
+          <figure class="film">
+            <div class="film-stage">
+              <p class="film-name">Temperature converter</p>
+              <div class="conversion">
+                <div><span>Fahrenheit</span><strong id="fahrenheit">32 °F</strong></div>
+                <div><span>Celsius</span><strong id="celsius">0 °C</strong></div>
+              </div>
+              <button class="action" type="button" id="film-play">Play</button>
+            </div>
+            <figcaption class="meta" id="film-caption">32 °F converts to 0 °C.</figcaption>
+          </figure>
+          <div class="film-review">
+            <div class="actions">
+              <button type="button" class="text-action" id="looks-right" aria-pressed="false">Looks right</button>
+              <button type="button" class="text-action" id="change-film" aria-expanded="false" aria-controls="change-form">Change something</button>
+            </div>
+            <form id="change-form" hidden>
+              <label for="film-note">What should change?</label>
+              <textarea id="film-note" rows="2" maxlength="200" required></textarea>
+              <button class="action" type="submit">Keep note</button>
+            </form>
+            <p id="review-feedback" role="status"></p>
+          </div>
+        </div>
+        <div class="parts-field film-empty" id="no-film">
+          <svg class="kernel-mark" viewBox="0 0 120 120" aria-hidden="true"><use href="#raw-kernel"/></svg>
+          <p>A film appears when the job is done.</p>
+        </div>
+      </section>
+
+      <section id="connect" class="view" aria-labelledby="connect-title" hidden>
+        <header class="view-header">
+          <h1 id="connect-title" tabindex="-1">Ways to connect</h1>
+          <p>Start a real job through Dot.</p>
+        </header>
+        <div class="connect-sections">
+          <section class="parts-field connect-field">
+            <h2>Works now</h2>
+            <dl class="connection-list">
+              <div><dt>Slack</dt><dd>Talk to Dot in Slack.</dd></div>
+              <div><dt>Command line</dt><dd>Run it from a terminal in your copy of the project.</dd></div>
+              <div><dt>Orca</dt><dd>Give your plan to the bot in Orca.</dd></div>
+            </dl>
+            <details class="command-details">
+              <summary class="text-action">Show the commands</summary>
+              <p><code class="command">python3 factory/<wbr>bot/<wbr>kit/<wbr>popcorn_door.py</code></p>
+              <p>Add a command after the file name.</p>
+              <ul class="commands" aria-label="Commands" role="list">
+                <li><code>check</code></li><li><code>publish</code></li><li><code>ask</code> Ask Dot to read the plan back.</li>
+                <li><code>answer</code></li><li><code>go</code> Tell Dot to start.</li><li><code>result</code></li>
+                <li><code>review</code></li><li><code>resume</code></li><li><code>status</code></li>
+                <li><code>stop</code></li><li><code>video</code></li><li><code>wait</code></li>
+              </ul>
+            </details>
+          </section>
+          <section>
+            <h2>Planned</h2>
+            <dl class="connection-list planned">
+              <div><dt>Chat with Dot from the terminal</dt><dd>Type in the terminal and have it typed into your Slack thread with Dot. Needs a Mac with Slack open.</dd></div>
+              <div><dt>MCP.</dt><dd>A plug that lets other AI apps run the same commands. Not built yet.</dd></div>
+              <div><dt>Tyroflow and other code editors</dt><dd>Planned through MCP.</dd></div>
+            </dl>
+          </section>
+          <section>
+            <h2>Tried only with Dot</h2>
+            <p>Any AI that can push code to GitHub can build a part. Starting a job still goes through Dot.</p>
+          </section>
+        </div>
+      </section>
+    </main>
+    <footer class="example">
+      <label for="example">Example data</label>
+      <select id="example">
+        <option value="0">Running</option>
+        <option value="1">Parked</option>
+        <option value="">Idle</option>
+        <option value="2">Finished</option>
+      </select>
+    </footer>
+  </div>
+</body>
+</html>

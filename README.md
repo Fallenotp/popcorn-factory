@@ -4,6 +4,12 @@
 
 You don't have to watch them. You get finished code, or a clear note saying what went wrong.
 
+| | |
+|---|---|
+| **[Look at the page](https://fallenotp.github.io/popcorn-factory/)** | Pictures, and a small game where you see what the gate does. Works on a phone. |
+| **[Try it](START-HERE.md)** | One command on your computer. No account and no AI. Takes about a minute. |
+| **[See the new screens](https://fallenotp.github.io/popcorn-factory/app/)** | A preview of the control screens we're designing. The job in it is made up, and nothing you press there starts real work. |
+
 <p align="center"><img src="images/how-it-builds.gif" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
 
 Picture not moving? Your device is set to reduce motion. [Watch all three pictures move](MOVING.md).
@@ -135,7 +141,7 @@ The repo comes with a small example: a temperature converter in three parts. The
    cat factory/verdicts/tc-convert.json
    ```
 
-It says `REFUSED` and gives the reason. To have Dot build the real thing, follow [How to use Popcorn Factory](factory/HOW-TO-USE-POPCORN.md).
+It says `REFUSED` and gives the reason. Before you use this copy with Dot, [clear away the practice part](START-HERE.md#3-have-dot-build-something). To have Dot build the real thing, follow [How to use Popcorn Factory](factory/HOW-TO-USE-POPCORN.md).
 
 ## What a plan looks like
 
