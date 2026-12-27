@@ -12,7 +12,7 @@ You don't have to watch them. You get finished code, or a clear note saying what
 
 <p align="center"><img src="images/moving/how-it-builds.svg" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
 
-## What is it, in plain words?
+## What is it
 
 Think of a small factory that makes software.
 
