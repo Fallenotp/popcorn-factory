@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "line_branch": "factory/popcorn-line",
+  "build": "tempconv",
+  "spec": "factory/builds/tempconv/SPEC.md",
+  "tasks": [
+    {
+      "id": "tc-convert",
+      "title": "Convert Celsius and Fahrenheit",
+      "needs": [],
+      "spec": "factory/builds/tempconv/SPEC.md",
+      "files": [
+        "factory/builds/tempconv/tempconv/convert.py"
+      ],
+      "done": "python3 -B -m unittest discover -s factory/builds/tempconv/tests -t factory/builds/tempconv -p test_convert.py"
+    },
+    {
+      "id": "tc-format",
+      "title": "Format a temperature to one decimal",
+      "needs": [],
+      "spec": "factory/builds/tempconv/SPEC.md",
+      "files": [
+        "factory/builds/tempconv/tempconv/format.py"
+      ],
+      "done": "python3 -B -m unittest discover -s factory/builds/tempconv/tests -t factory/builds/tempconv -p test_format.py"
+    },
+    {
+      "id": "tc-cli",
+      "title": "Convert a temperature with python -m tempconv",
+      "needs": [
+        "tc-convert",
+        "tc-format"
+      ],
+      "spec": "factory/builds/tempconv/SPEC.md",
+      "files": [
+        "factory/builds/tempconv/tempconv/__main__.py"
+      ],
+      "done": "python3 -B -m unittest discover -s factory/builds/tempconv/tests -t factory/builds/tempconv -p test_cli.py"
+    }
+  ]
+}

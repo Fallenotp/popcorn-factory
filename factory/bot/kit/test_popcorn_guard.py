@@ -1,0 +1,98 @@
+import json
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+GUARD = HERE / "popcorn_guard.py"
+HOOK_PYTHON = "/opt/homebrew/bin/python3.11"
+
+
+class GuardTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="popcorn-guard-")
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve() / "bot"
+        (self.home / "plans").mkdir(parents=True)
+        (self.home / "memory").mkdir()
+        (self.home / "popcorn.json").write_text(json.dumps({"python": HOOK_PYTHON}))
+        kit = self.home / "kit"
+        kit.mkdir()
+        self.guard = kit / GUARD.name
+        shutil.copyfile(GUARD, self.guard)
+        reference = HERE.parent / "in" / "bot_guard.py"
+        (kit / "kit.json").write_text(json.dumps({"bot_guard": str(reference)}))
+
+    def call(self, payload, mode="pre", script=None):
+        return subprocess.run([HOOK_PYTHON, "-I", "-B", str(script or self.guard),
+                               mode, "--home", str(self.home)],
+                              input=payload if isinstance(payload, str) else json.dumps(payload),
+                              capture_output=True, text=True, timeout=15)
+
+    def rule(self, code, tool, **inputs):
+        run = self.call({"tool_name": tool, "tool_input": inputs})
+        self.assertEqual(run.returncode, code, run.stderr)
+        if code:
+            self.assertIn("Popcorn door", run.stderr)
+            self.assertNotIn("Noodle", run.stderr)
+
+    def test_write_notes_and_plans_only(self):
+        (self.home / "plans/out").symlink_to(self.home)
+        (self.home / "plans/leak").symlink_to(self.home / "state")
+        for tool in ("Write", "Edit"):
+            for file in ("plans/new-job/SPEC.md", "MEMORY.md", "memory/entry", "goals/new-job"):
+                self.rule(0, tool, file_path=str(self.home / file))
+            for file in ("popcorn.json", "state/x", "SOUL.md", "CLAUDE.md", ".claude/x",
+                         "plans/out/CLAUDE.md", "plans/leak/x", "plans/../SOUL.md", "plans-other/x"):
+                self.rule(2, tool, file_path=str(self.home / file))
+
+    def test_only_door_shell_for_own_home(self):
+        command = shlex.join([HOOK_PYTHON, str(self.guard.with_name("popcorn_door.py")),
+                              "--home", str(self.home), "status"])
+        self.rule(0, "Bash", command=command)
+        for tail in ("; true", " && true", " --home /tmp", " --ho /tmp", " `id`", " \"$(id)\""):
+            self.rule(2, "Bash", command=command + tail)
+        self.rule(2, "Bash", command="git status")
+        self.rule(0, "Read", file_path=str(self.home / "SPEC.md"))
+        self.rule(2, "Agent", prompt="x")
+
+    def test_skill_is_refused(self):
+        self.rule(2, "Skill", skill="going-to-bed")
+
+    def test_wait_command_and_rejected_variants(self):
+        command = shlex.join([HOOK_PYTHON, str(self.guard.with_name("popcorn_door.py")),
+                              "--home", str(self.home), "wait", "--job", "hello-world"])
+        self.rule(0, "Bash", command=command)
+        self.rule(0, "Bash", command=command + " --minutes 240")
+        for tail in (" --minutes 0", " --minutes 241", " --minutes", " --other",
+                     " --job other-job", " --home /tmp", "; git status"):
+            self.rule(2, "Bash", command=command + tail)
+
+    def test_video_and_resume_commands(self):
+        command = shlex.join([HOOK_PYTHON, str(self.guard.with_name("popcorn_door.py")),
+                              "--home", str(self.home)])
+        for args in ("video --job hello-world", "resume"):
+            self.rule(0, "Bash", command=f"{command} {args}")
+        for args in ("video", "video --job ../other", "video --job hello-world --minutes 1",
+                     "video --job hello-world; true", "resume --job hello-world", "resume --home /tmp"):
+            self.rule(2, "Bash", command=f"{command} {args}")
+
+    def test_bad_input_and_missing_guard_fail_closed(self):
+        self.assertEqual(self.call("not json").returncode, 2)
+        other = self.home / "popcorn_guard.py"
+        shutil.copyfile(GUARD, other)
+        (self.home / "kit.json").write_text('{"bot_guard": "./missing.py"}')
+        self.assertEqual(self.call({"tool_name": "Read", "tool_input": {}}, script=other).returncode, 2)
+
+    def test_stop_and_selftest(self):
+        run = self.call({"last_assistant_message": "May I restart it?", "session_id": "x"}, "stop")
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("Popcorn door", run.stderr)
+        self.assertNotIn("Noodle", run.stderr)
+        self.assertEqual(self.call({"last_assistant_message": "Checked the plan."}, "stop").returncode, 0)
+        test = self.call("", "selftest")
+        self.assertEqual(test.returncode, 0, test.stdout + test.stderr)
+        self.assertIn("self-test passed", test.stdout)
