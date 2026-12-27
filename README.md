@@ -189,3 +189,9 @@ The rules are read from the line branch, never from a helper's branch, so a help
 | [`factory/bot/`](factory/bot/README.md) | The bot |
 | [`factory/builds/`](factory/builds) | One folder for each thing being built |
 | [`PLAYBOOK.md`](PLAYBOOK.md) | Popcorn's playbook: general advice for running a team of coding agents with any AI |
+
+## Licence
+
+[MIT](LICENSE). You can use it, change it and share it. Keep the licence note with it.
+
+Two things keep their own licences: the popcorn photos on the web page (credits are at the bottom of [the page](https://fallenotp.github.io/popcorn-factory/)) and the Jost font ([its licence](docs/pictures/Jost-OFL.txt)).
