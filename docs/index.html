@@ -69,16 +69,22 @@
       <div class="hero-main">
         <div class="hero-copy">
           <h1>Write a plan.<br>Get it built.</h1>
-          <p>AI helpers build it. A gate tests every part.</p>
+          <p>AI helpers build small programs and web pages. A gate tests every part.</p>
           <div class="actions">
             <a class="kernel-action" data-ui href="#gate"><svg viewBox="0 0 1 1" aria-hidden="true"><use href="#raw-kernel"/></svg>Try the gate</a>
             <a class="text-action" href="https://github.com/Fallenotp/popcorn-factory">GitHub</a>
           </div>
         </div>
-        <figure class="hero-media" data-motion="auto">
-          <svg id="hero-kernel" class="hero-kernel" viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-            <use class="hero-raw" href="#raw-kernel" x="20" y="17" width="80" height="88"/>
-            <use class="hero-pop" href="#popped"/>
+        <figure class="hero-media">
+          <svg id="hero-kernel" class="hero-kernel" viewBox="0 0 160 120" role="img" aria-label="A waiting kernel becomes popcorn when the gate passes it." focusable="false">
+            <g class="hero-still">
+              <use href="#raw-kernel" x="5" y="42" width="34" height="34"/>
+              <path d="M43 59H58M54 55L58 59L54 63" fill="none" stroke="var(--ink)" stroke-linecap="round" stroke-linejoin="round"/>
+              <use href="#popped" x="60" y="10" width="100" height="100"/>
+              <text x="22" y="88" text-anchor="middle" fill="var(--ink)" font-size="10">Waiting</text>
+            </g>
+            <use class="hero-raw" href="#raw-kernel" x="40" y="17" width="80" height="88"/>
+            <use class="hero-pop" href="#popped" x="20" width="120" height="120"/>
           </svg>
           <figcaption class="hero-verdict">
             <span class="hero-building">Building</span>
