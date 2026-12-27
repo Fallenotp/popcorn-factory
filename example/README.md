@@ -4,7 +4,13 @@ A small supervisor loop for an **existing** worker queue. The loop checks one la
 
 ## Run the offline checks
 
-Use Node.js 20 or newer. No dependencies or credentials.
+Use Node.js 20 or newer. To see which version you have, run:
+
+```sh
+node --version
+```
+
+No dependencies or credentials.
 
 ```sh
 node --test task-picker.test.mjs supervisor.test.mjs
