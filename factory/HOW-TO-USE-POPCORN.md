@@ -32,7 +32,21 @@ Add one row for each part to the `tasks` list in `factory/tasks.json`:
   "needs": [],
   "spec": "factory/builds/hello/SPEC.md",
   "files": ["factory/builds/hello/greet.py"],
-  "done": "python3 -B -m unittest factory/builds/hello/tests/test_greet.py"
+  "done": "python3 -B -m unittest factory/builds/hello/tests/test_greet.py",
+  "before_task": [
+    "1. FIRST PRINCIPLES: the spec says greet takes one name and returns one line of text.",
+    "2. WHY: greetings are typed by hand today, and names get misspelled.",
+    "3. WHAT EXISTS: nothing in this repo greets anyone.",
+    "4. RESEARCH: the Python docs on formatted strings cover all of it.",
+    "5. SYSTEMS READ: Python 3.11 on a Mac. It touches no other system.",
+    "6. HOW-IT-WORKS FILE: factory/builds/hello/SPEC.md",
+    "7. VALUE ENGINEERING: one small file. Other languages were left out.",
+    "8. PRE-MORTEM: an empty name could print a broken line. A test covers it.",
+    "9. SMALLEST WAY: one function, no new packages.",
+    "10. LANGUAGE: Python, because the rest of the build uses it.",
+    "11. PLAN: factory/builds/hello/SPEC.md",
+    "12. PROOF OF DONE: the done command passes. To undo it, remove greet.py."
+  ]
 }
 ```
 
@@ -40,6 +54,25 @@ Add one row for each part to the `tasks` list in `factory/tasks.json`:
 - `needs`: the ids that must pass first. An empty list means it can start now.
 - `files`: the only files this task may change. Give each file one owner.
 - `done`: the command that proves it works. It runs from the top of the repo and must finish within 5 minutes. Write it so it needs no internet.
+
+- `before_task`: twelve answers, written before any code. The bot in `factory/bot/` refuses a plan if any part does not have exactly twelve, each on one line with nothing left empty. It counts the lines; it cannot tell whether an answer is true. If you run the gate by hand without the bot, you can leave this out.
+
+The twelve answers are:
+
+| Line | What to write |
+|---|---|
+| 1. First principles | The facts you checked, and the rule the result must meet. |
+| 2. Why | The real cause this part fixes. |
+| 3. What exists | What is already built that does this. |
+| 4. Research | What others did, and where you read it. |
+| 5. Systems read | What this part touches, and what it runs on. |
+| 6. How-it-works file | The file that explains those systems. |
+| 7. Value engineering | What it costs, what it is worth, and what you cut. |
+| 8. Pre-mortem | How it could fail, and what stops that. |
+| 9. Smallest way | The least that fully solves it. |
+| 10. Language | Which one, and why. |
+| 11. Plan | Where the plan is. |
+| 12. Proof of done | The check that proves it, and how to undo it. |
 
 Many small tasks that do not wait on each other go fastest. End with one task that tests the whole thing together.
 

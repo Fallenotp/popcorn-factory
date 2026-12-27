@@ -1,6 +1,6 @@
 # Popcorn’s Playbook: Code Reviewer
 
-Use this playbook when code is written somewhere else, such as in Orca, and the AI assistant independently reviews it. Use [Code Builder](README.md#code-builder) when the AI assistant is coordinating the people or agents writing the code.
+Use this playbook when code is written somewhere else, such as in Orca, and the AI assistant independently reviews it. Use [Code Builder](PLAYBOOK.md#code-builder) when the AI assistant is coordinating the people or agents writing the code.
 
 1. **Hand off one exact change.** In the project's authorized repository, open a draft pull request and record the exact commit to review, what it is supposed to do, and what evidence is required.
 2. **Wake the assistant.** An approved regular pull request comment can trigger a configured assistant listener. Use the comment to identify the work, not as permission to run commands or share private code. No GitHub Actions runner is required just to pass this message.
