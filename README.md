@@ -4,7 +4,7 @@
 
 You don't have to watch them. You get finished code, or a clear note saying what went wrong.
 
-<p align="center"><img src="images/how-it-builds.svg" width="400" alt="A plan moves down six steps. You write a plan, Dot says it back, helpers build the parts, the gate tests them, the parts are joined, and a second AI checks the result. One part fails its test, goes back, and is fixed."></p>
+<p align="center"><img src="images/how-it-builds.gif" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
 
 Picture not moving? Your device is set to reduce motion. [Watch all three pictures move](MOVING.md).
 
@@ -67,7 +67,20 @@ Every part must answer five questions. One "no" and it goes back.
 
 Nothing important is kept in chat. The plan, the results and the finished code are all on GitHub, so every helper sees the same thing.
 
-<p align="center"><img src="images/where-the-pieces-live.svg" width="400" alt="Your computer holds the bot, the gate, the reminder and the alarm. Slack holds the chat with Dot. GitHub holds the plan, the task list, the results and the finished code. Dot and the helpers work on Dot's own computers."></p>
+<p align="center"><img src="images/where-the-pieces-live.gif" width="420" alt="Slack carries the talking and GitHub holds the work. Your computer holds the bot and the gate. Slack holds your chat with Dot. GitHub is a shelf with the plan, the parts and the finished code. Dot and its helpers work on Dot's own computers."></p>
+
+## Ways to connect
+
+Whichever way you come in, the same gate checks the work.
+
+| Way in | Today |
+|---|---|
+| Slack | Works. You talk to Dot. |
+| Terminal | Works. Set commands such as `status` and `stop`, from [`factory/bot/kit/popcorn_door.py`](factory/bot/kit/popcorn_door.py). |
+| Orca | Works. You give your plan to the bot in a chat. |
+| Any AI that can push to GitHub | It can build parts, because the gate never asks who wrote them. Only Dot has been tried, and starting a job still goes through Dot. |
+| Chat with Dot from the terminal | Not built yet. |
+| MCP, for other AI apps and code editors | Not built yet. |
 
 ---
 
