@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="690" viewBox="0 0 400 690" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -24 448 738" role="img" aria-labelledby="title desc"><rect x="-24" y="-24" width="448" height="738" fill="#f7c325"/><rect width="400" height="690" fill="#fff"/>
 <title id="title">How Popcorn Factory builds something</title>
 <desc id="desc">You write a plan for a three-part temperature converter. Dot says it back. Helpers build each part. The gate refuses a part and it goes back to be fixed. A kernel pops when the gate passes it. The box holds the joined parts. A second AI checks the result, shown by a hand taking a piece and a tick marked Done.</desc>
 <style>

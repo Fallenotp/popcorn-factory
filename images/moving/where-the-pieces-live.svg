@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="400" height="639" viewBox="0 0 400 639" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-24 -24 448 687" role="img" aria-labelledby="title desc"><rect x="-24" y="-24" width="448" height="687" fill="#f7c325"/><rect width="400" height="639" fill="#fff"/>
 <title id="title">Slack carries the talking. GitHub holds the work.</title>
 <desc id="desc">Your computer holds the bot and the gate. The plan goes onto GitHub, then Slack carries the start message. Dot reads a copy of the plan and the helpers send parts to GitHub. The gate tests those parts. The kernel pops when the gate passes it. The plan, passed parts and finished code stay on GitHub.</desc>
 <style>

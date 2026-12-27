@@ -10,9 +10,7 @@ You don't have to watch them. You get finished code, or a clear note saying what
 | **[Try it](START-HERE.md)** | One command on your computer. No account and no AI. Takes about a minute. |
 | **[See the new screens](https://fallenotp.github.io/popcorn-factory/app/)** | A preview of the control screens we're designing. The job in it is made up, and nothing you press there starts real work. |
 
-<p align="center"><img src="images/how-it-builds.gif" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
-
-Picture not moving? Your device is set to reduce motion. [Watch all three pictures move](MOVING.md).
+<p align="center"><img src="images/moving/how-it-builds.svg" width="420" alt="A plan moves down six steps. You write a plan, Dot says it back, and helpers build the parts, drawn as corn. Each part goes through the gate and pops into popcorn when it passes. One is refused, gets fixed and then passes. A hand takes some popcorn from the box: that is a second AI checking the result."></p>
 
 ## What is it, in plain words?
 
@@ -73,7 +71,7 @@ Every part must answer five questions. One "no" and it goes back.
 
 Nothing important is kept in chat. The plan, the results and the finished code are all on GitHub, so every helper sees the same thing.
 
-<p align="center"><img src="images/where-the-pieces-live.gif" width="420" alt="Slack carries the talking and GitHub holds the work. Your computer holds the bot and the gate. Slack holds your chat with Dot. GitHub is a shelf with the plan, the parts and the finished code. Dot and its helpers work on Dot's own computers."></p>
+<p align="center"><img src="images/moving/where-the-pieces-live.svg" width="420" alt="Slack carries the talking and GitHub holds the work. Your computer holds the bot and the gate. Slack holds your chat with Dot. GitHub is a shelf with the plan, the parts and the finished code. Dot and its helpers work on Dot's own computers."></p>
 
 ## Ways to connect
 
