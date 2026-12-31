@@ -1,0 +1,18 @@
+[Unit]
+Description=Popcorn tester daily
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=popcorn
+Group=popcorn
+Slice=popcorn.slice
+StateDirectory=popcorn-watch
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -EB /opt/popcorn-watch/daily.py
+TimeoutStartSec=220
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/popcorn/projects/popcorn/.git/objects /var/lib/popcorn/projects/sample/.git/objects

@@ -1,0 +1,10 @@
+[Unit]
+Description=Schedule Popcorn tester watch
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00 UTC
+Persistent=yes
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
