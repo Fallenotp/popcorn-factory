@@ -726,15 +726,6 @@
 
 
  class DoorTest(unittest.TestCase):
-@@ -1045,7 +977,7 @@
-         self.config_file.write_text(json.dumps(self.config))
-         script = kit / "popcorn_door.py"
-         self.assertTrue(self.door("check", 0, script=script).endswith("PLAN OK"))
--        python = sys.executable
-+        python = "/opt/homebrew/bin/python3.11"
-         command = shlex.join([python, str(script), "--home", str(self.home), "status"])
-         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-         hook = subprocess.run([python, "-I", "-B", str(kit / "popcorn_guard.py"),
 @@ -1629,47 +1561,6 @@
                          self.dot_lock.rmdir()
                      job.write_bytes(published)
