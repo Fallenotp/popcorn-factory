@@ -569,9 +569,9 @@ class ChromeHandTests(unittest.TestCase):
         self.assertEqual(self.events(), ["mousePressed", "mouseReleased"])
 
     def test_snapshot_shape_permissions_and_stale_or_off_host_input(self):
+        win = self.window()  # The helper sets permissions between bind and listen.
         self.assertEqual(stat.S_IMODE(self.socket.parent.stat().st_mode), 0o700)
         self.assertEqual(stat.S_IMODE(self.socket.stat().st_mode), 0o600)
-        win = self.window()
         s = self.snapshot(win, max_elements=8000, include_screenshot=False)
         elements = s["elements"]
         box = next(e for e in elements if e["role"] == "AXTextArea")
