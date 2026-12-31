@@ -1,0 +1,16 @@
+[Unit]
+Description=Popcorn's private screen
+[Service]
+User=popcorn
+Group=popcorn
+Slice=popcorn.slice
+RuntimeDirectory=popcorn-screen
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStartPre=/usr/bin/touch /run/popcorn-screen/Xauthority
+ExecStartPre=/bin/sh -c '/usr/bin/xauth -f /run/popcorn-screen/Xauthority add :2 . "$$(/usr/bin/mcookie)"'
+ExecStart=/usr/bin/Xtigervnc :2 -geometry 1280x900 -depth 24 -auth /run/popcorn-screen/Xauthority -nolisten tcp -rfbport -1 -rfbunixpath /run/popcorn-screen/vnc.sock -rfbunixmode 384 -SecurityTypes None -AlwaysShared
+Restart=always
+RestartSec=2s
+[Install]
+WantedBy=multi-user.target

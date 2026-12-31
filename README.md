@@ -65,7 +65,7 @@ Source of truth stays in GitHub (specs, branches, verdicts), not chat.
 
 - **Manual (default):** Paste prompts into Slack yourself and run the gate locally. No extra tokens and no UI automation.
 - **API / CLI (optional, not included):** If your workspace allows it, wire nudges or status updates through an authorized Slack app, webhook, or CLI using explicit scopes. You supply that part.
-- **UI driving (`factory/bot/` and `factory/helper/`, experimental):** Types into the desktop Slack app with `cua-driver`. Nothing types unless you set up the bot, or start the reminder with `--send`. Only for local experiments. See [`factory/bot/EXPERIMENTAL.md`](factory/bot/EXPERIMENTAL.md).
+- **UI driving (`factory/bot/` and `factory/helper/`, experimental):** Uses `cua-driver` with the Slack desktop app or a Linux test browser. Nothing types unless you set up the bot, or start the reminder with `--send`. Only for local experiments. See [`factory/bot/EXPERIMENTAL.md`](factory/bot/EXPERIMENTAL.md).
 
 | Entry point | Status |
 |---|---|
@@ -85,12 +85,12 @@ Requirements:
 - Fork of this repo. A fork is public, so keep anything private out of it.
 - Dot in Slack with read/push access to your fork.
 - Python 3.11+ and Git.
-- Optional: macOS Slack desktop app + `cua-driver` (experimental bot/reminders only), plus a second-vendor review CLI.
+- Optional: Slack on a Mac or the [Linux browser helper](factory/helper/README.md) (experimental bot/reminders only), plus a second-vendor review CLI.
 
 ### Modes
 
 - **Manual:** Send the prompts yourself and run `factory/gate.py`.
-- **Bot:** Adds automated waiting, repairs, and review. Expects three pieces not committed here: a review command, a guard policy, and your config (see [`factory/bot/README.md`](factory/bot/README.md)).
+- **Bot:** Adds automated waiting, repairs, and review. Supply your own review command and private config (see [`factory/bot/README.md`](factory/bot/README.md)).
 
 ### Smoke test (tempconv)
 

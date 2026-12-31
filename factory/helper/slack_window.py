@@ -8,18 +8,22 @@ Set POPCORN_HELPER_SETTINGS or put --settings FILE before the verb.
 Exit 3: the box holds words this run did not type. Exit 6: our message may have gone, but it cannot be seen.
 Our nudge is recognised by its exact text (whitespace aside), author and time.
 """
+import fcntl
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from popcorn_settings import load_settings, reply_code_pattern
+from popcorn_settings import LOCK_MODE, dot_lock, load_settings, reply_code_pattern
 
 CUA = shutil.which("cua-driver") or str(Path.home() / ".local/bin/cua-driver")
 CALL_WAIT = 30
@@ -28,11 +32,19 @@ TYPE_WAIT = 240           # about 850 characters at the slowest rate seen (about
 PRESS_DEADLINE = 270      # no press later than this, so the caller's 360 s limit cannot land mid-press
 PARENT_EARLY, PARENT_LATE = 2, 30   # our own message's shown second, around the press time
 POST_WAIT = 20            # how long the pressed message may take to show in the main list
-BUSY, UNSEEN = 3, 6       # exit codes, read by keeper.py
-STAMP = re.compile(r"(Today|Yesterday) at (\d{1,2}):(\d\d):(\d\d)\s([AP])M(?:\. Open in channel)?")
+BUSY, UNSEEN, SIGN_IN = 3, 6, 7       # exit codes, read by keeper.py
+SIGN_IN_NOTICE = "Slack needs you to sign in again."
+STAMP = re.compile(
+    r"(Today|Yesterday|[A-Z][a-z]{2} \d{1,2}(?:st|nd|rd|th)) at "
+    r"(\d{1,2}):(\d\d):(\d\d)\s([AP])M(?:\. Open in channel)?"
+)
 
 
 class Refused(Exception):
+    pass
+
+
+class SignIn(Refused):
     pass
 
 
@@ -41,14 +53,19 @@ class Busy(Refused):
 
 
 class Unseen(Refused):
-    def __init__(self, at):
+    def __init__(self, at, sign_in_notice=""):
         super().__init__("unclear whether the message went: it was not seen")
         self.at = at
+        self.sign_in_notice = sign_in_notice
 
 
 def call(tool, args, timeout=CALL_WAIT):
     run = subprocess.run([CUA, "call", tool, json.dumps(args)], capture_output=True, text=True, timeout=timeout)
+    if run.returncode == SIGN_IN and os.environ.get("POPCORN_CHROME_SOCKET"):
+        raise SignIn(SIGN_IN_NOTICE if run.stdout.strip() == SIGN_IN_NOTICE else "")
     if run.returncode != 0:
+        if os.environ.get("POPCORN_CHROME_SOCKET") and run.stderr.startswith("chrome_hand: "):
+            raise Refused(run.stderr.strip())
         raise Refused(f"cua-driver {tool} failed with exit {run.returncode}")
     return run.stdout
 
@@ -59,6 +76,8 @@ def is_ours_title(title):
 
 def find_window():
     """Slack's ids change on restart, so they are found every time."""
+    if os.environ.get("POPCORN_CHROME_SOCKET"):
+        return json.loads(call("ensure_dot", {}))
     titled = [w for w in json.loads(call("list_windows", {}))["windows"]
               if w.get("app_name") == "Slack" and w.get("title", "").strip()]
     if len(titled) != 1 or not is_ours_title(titled[0]["title"]):
@@ -87,9 +106,9 @@ def box_text(s):
 
 
 def box_is_empty(s):
-    shown = re.compile(re.escape(f'AXTextArea "{BOX}"') + r' = "(?!"(?: \(|$))')  # = "" is empty
+    shown = re.compile(re.escape(f'AXTextArea "{BOX}"') + r' = "(?!(?:\\n)?"(?: \(|$))')
     marked = any(shown.search(line) for line in s["tree_markdown"].splitlines())
-    return not marked and not box_text(s).strip()
+    return not marked and not box_text(s)
 
 
 def look():
@@ -176,8 +195,13 @@ def deliver(path, marker):
     at = time.time()
     if ours_in(shown, words, at):
         raise Refused("that message is already there; not pressed")
+    click_error = ""
     try:
         call("click", {**win, "element_token": button["element_token"]})  # once, never retried
+    except SignIn as exc:
+        raise Unseen(at, str(exc)) from None
+    except Refused as exc:
+        click_error = str(exc)
     except Exception:
         pass  # the message list below decides
     end = time.monotonic() + POST_WAIT
@@ -186,20 +210,30 @@ def deliver(path, marker):
         try:
             if ours_in(entries(snapshot(win), MAIN_LIST) or [], words, at):
                 return {"pressed": True, "at": at}
+        except SignIn as exc:
+            raise Unseen(at, str(exc)) from None
         except Exception:  # after a press, no fault may read as "not sent"
             pass
-    raise Unseen(at)
+    raise Unseen(at, click_error)
 
 
 # ---- last-reply -------------------------------------------------------------------------------
 
 def shown_time(label):
-    """Epoch second of a "Today at" / "Yesterday at" link; any other form is None and proves nothing."""
+    """Calendar labels denote past days, never a new delivery."""
     m = STAMP.fullmatch(label)
     if not m:
         return None
     word, hour, minute, second, half = m.groups()
-    day = date.fromtimestamp(time.time()) - timedelta(days=word == "Yesterday")
+    today = date.fromtimestamp(time.time())
+    day = today - timedelta(days=word == "Yesterday")
+    if word not in ("Today", "Yesterday"):
+        try:
+            day = datetime.strptime(f"{word[:-2]} {today.year}", "%b %d %Y").date()
+            if day >= today:
+                day = day.replace(year=today.year - 1)
+        except ValueError:
+            return None
     hour = int(hour) % 12 + (12 if half == "P" else 0)
     return int(datetime(day.year, day.month, day.day, hour, int(minute), int(second)).timestamp())
 
@@ -215,12 +249,20 @@ def entries(s, list_label):
         raise Refused("two message lists of one kind")
     depth = elements[at[0]]["depth"]
     out, author, button, body = [], None, None, False
+    leaf_depth = None
     for e in elements[at[0] + 1:]:
         if e["depth"] <= depth:
             break
-        if e["depth"] != depth + 1:
+        if leaf_depth is not None and e["depth"] > leaf_depth:
             continue
         role, label = e["role"], e.get("label")
+        if role == "AXGroup":
+            leaf_depth = None
+            if e["depth"] == depth + 1:
+                button, body = None, False
+            continue
+        # Only layout groups are transparent. Controls repeat their text below.
+        leaf_depth = e["depth"]
         stamp = shown_time(label or "") if role == "AXLink" else None
         if role == "AXStaticText" and label is not None:
             body = body and not re.fullmatch(r"\d+ repl(y|ies)", label)  # the thread's divider
@@ -304,6 +346,38 @@ def last_reply(after: float, path: str, code: str | None = None) -> dict[str, st
     return {"reply": None}
 
 
+@contextmanager
+def chrome_lock(path):
+    if not os.environ.get("POPCORN_CHROME_SOCKET"):
+        yield
+        return
+
+    sidecar = path.with_name(path.name + ".popcorn")
+    try:
+        lock = sidecar.lstat()
+        owned = stat.S_IMODE(path.lstat().st_mode) == LOCK_MODE
+    except FileNotFoundError:
+        owned = False
+    if owned:
+        # Door and keeper pass their existing flock descriptor when sending.
+        for entry in os.listdir("/dev/fd"):
+            if not entry.isdigit() or int(entry) < 3:
+                continue
+            fd = int(entry)
+            try:
+                opened = os.fstat(fd)
+            except OSError:
+                continue
+            if (opened.st_dev, opened.st_ino) == (lock.st_dev, lock.st_ino):
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                yield
+                return
+    with dot_lock(path) as fd:
+        if fd is None:
+            raise Busy("Dot is locked by another job")
+        yield
+
+
 def main(argv):
     global TITLE, BOX, MAIN_LIST, THREAD_LIST, ME, DOT
     try:
@@ -320,18 +394,25 @@ def main(argv):
         BOX = f"Message to {DOT}"
         MAIN_LIST = f"{DOT} (direct message"
         THREAD_LIST = f"Thread with {DOT.replace('-', '')} ("
-        if len(argv) == 3 and argv[0] == "deliver":
-            result = deliver(argv[1], argv[2])
-        elif (len(argv) in (5, 7) and argv[:2] == ["last-reply", "--after"]
-              and argv[3] == "--message"
-              and (len(argv) == 5 or (argv[5] == "--code" and argv[6]))):
-            result = last_reply(float(argv[2]), argv[4], argv[6] if len(argv) == 7 else None)
-        elif argv == ["box"]:
-            result = look()
-        else:
-            raise Refused("usage: deliver FILE MARKER | last-reply --after TS --message FILE [--code CODE] | box")
+        with chrome_lock(Path(settings["lock_dir"])):
+            if len(argv) == 3 and argv[0] == "deliver":
+                result = deliver(argv[1], argv[2])
+            elif (len(argv) in (5, 7) and argv[:2] == ["last-reply", "--after"]
+                  and argv[3] == "--message"
+                  and (len(argv) == 5 or (argv[5] == "--code" and argv[6]))):
+                result = last_reply(float(argv[2]), argv[4], argv[6] if len(argv) == 7 else None)
+            elif argv == ["box"]:
+                result = look()
+            else:
+                raise Refused("usage: deliver FILE MARKER | last-reply --after TS --message FILE [--code CODE] | box")
+    except SignIn as exc:
+        if str(exc):
+            print(exc)
+        return SIGN_IN
     except Unseen as exc:
         print(json.dumps({"unseen_at": exc.at}))
+        if exc.sign_in_notice:
+            print(exc.sign_in_notice, file=sys.stderr)
         return UNSEEN
     except Exception as exc:  # every failure is a short reason and a nonzero exit, never a success line
         print(f"refused: {exc}" if isinstance(exc, Refused) else f"refused: {type(exc).__name__}")

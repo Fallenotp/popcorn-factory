@@ -1,0 +1,23 @@
+[Unit]
+Description=Popcorn Chrome helper
+Requires=popcorn-screen.service
+After=popcorn-screen.service
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=popcorn
+Slice=popcorn.slice
+UMask=0077
+Environment=DISPLAY=:2
+Environment=XAUTHORITY=/run/popcorn-screen/Xauthority
+EnvironmentFile=/etc/popcorn/browser.env
+ExecStart=/usr/bin/python3 -B ${POPCORN_RELEASE}/helper/chrome_hand.py serve --profile ${POPCORN_CHROME_PROFILE} --socket ${POPCORN_CHROME_SOCKET} --url ${POPCORN_SLACK_WORKSPACE_URL} --chrome ${POPCORN_CHROME_BIN} --settings ${POPCORN_HELPER_SETTINGS}
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=18
+
+[Install]
+WantedBy=multi-user.target

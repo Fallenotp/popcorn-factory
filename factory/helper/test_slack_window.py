@@ -398,6 +398,29 @@ class BoxAndViewTest(Base):
         code, out = self.deliver(s)
         self.assertEqual((code, s.clicks), (0, ["main-send"]), out)
 
+    def check_box(self, value: str, tree: str, expected: int) -> None:
+        s = Slack()
+        s.box = value
+        s.tree = f'- [1] AXTextArea "Message to {DOT}" = {json.dumps(tree)}'
+        code, out = self.run_main(s, "box")
+        self.assertEqual((s.box, s.typed, s.clicks), (value, [], []))
+        self.assertEqual(code, expected, out)
+        if expected == 0:
+            self.assertEqual(json.loads(out), {"empty": True})
+
+    def test_empty_box_with_one_browser_newline(self) -> None:
+        for value in ("", "\n"):
+            for tree in ("", "\n"):
+                with self.subTest(value=value, tree=tree):
+                    self.check_box(value, tree, 0)
+
+    def test_drafts_in_either_view_block_the_box(self) -> None:
+        for draft in ("x", " ", "\n\n", r"\n"):
+            for blank in ("", "\n"):
+                for value, tree in ((draft, draft), (draft, blank), (blank, draft)):
+                    with self.subTest(value=value, tree=tree):
+                        self.check_box(value, tree, 3)
+
     def test_the_box_look_reads_only(self):
         for held, expected in (("", 0), (self.SECRET, 3)):
             s = Slack()

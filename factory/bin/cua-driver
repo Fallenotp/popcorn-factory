@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec "$PYTHON" -B "$RELEASE/helper/chrome_hand.py" "$@"
