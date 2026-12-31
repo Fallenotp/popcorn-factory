@@ -7,10 +7,12 @@ import json
 import os
 import re
 import select
+import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
@@ -19,9 +21,142 @@ sys.path.insert(0, str(Path(__file__).parent))
 import keeper
 
 MIN = 60
+SIGN_IN_NOTICE = "Slack needs you to sign in again."
 T0 = 1_000_000
 HERE = Path(__file__).parent
 ADDER = HERE / "add_task_rows.py"
+
+
+class SendLockTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.lock = self.root / "dot.lock"
+        for name in ("keeper.py", "popcorn_settings.py"):
+            shutil.copyfile(HERE / name, self.root / name)
+        (self.root / "slack_window.py").write_text('''
+import json, os, sys
+from pathlib import Path
+state = Path(sys.argv[2]).parent
+assert state.parent.joinpath("dot.lock").is_dir()
+state.joinpath("typing").touch()
+if os.environ["TEST_SEND_MODE"] == "hold":
+    sys.stdin.buffer.read(1)
+print(json.dumps({"pressed": True, "at": 123}))
+''')
+        (self.root / "send.py").write_text('''
+import json, os, signal, sys, time
+from pathlib import Path
+import keeper
+state = Path(sys.argv[1])
+mode = os.environ["TEST_SEND_MODE"] = sys.argv[2]
+keeper.DOT_LOCK = state.parent / "dot.lock"
+if mode == "mkdir":
+    mkdir = Path.mkdir
+    def crash_after_mkdir(path, *args, **kwargs):
+        mkdir(path, *args, **kwargs)
+        if path == keeper.DOT_LOCK:
+            os.kill(os.getpid(), signal.SIGKILL)
+    Path.mkdir = crash_after_mkdir
+elif mode.startswith("umask-"):
+    os.umask(int(mode.split("-")[1], 8))
+if mode == "park":
+    run = keeper.subprocess.run
+    def park(*args, **kwargs):
+        run(*args, **kwargs)
+        print("child exited", flush=True)
+        signal.pause()
+    keeper.subprocess.run = park
+result = keeper.send_to_dot("test", state)
+if mode == "wait" and result["result"] == "Dot is locked by another job":
+    print("busy", flush=True)
+    while result["result"] == "Dot is locked by another job":
+        time.sleep(0.02)
+        result = keeper.send_to_dot("test", state)
+print(json.dumps(result), flush=True)
+''')
+
+    def start_sender(self, name, mode):
+        state = self.root / name
+        state.mkdir()
+        child = subprocess.Popen([sys.executable, "-B", str(self.root / "send.py"), str(state), mode],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+
+        def cleanup():
+            child.stdin.close()
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=10)
+            child.stdout.close()
+
+        self.addCleanup(cleanup)
+        return child
+
+    def read_sender(self, child):
+        self.assertTrue(select.select([child.stdout], [], [], 10)[0], "sender gave no result")
+        return child.stdout.readline()
+
+    def kill_sender(self, child):
+        child.kill()
+        self.assertEqual(child.wait(timeout=10), -signal.SIGKILL)
+
+    def test_killed_sender_keeps_lock_until_typing_child_exits(self):
+        owner = self.start_sender("owner", "hold")
+        started = self.root / "owner" / "typing"
+        deadline = time.monotonic() + 10
+        while not started.exists():
+            self.assertLess(time.monotonic(), deadline, "typing did not start")
+            time.sleep(0.02)
+        self.kill_sender(owner)
+        waiter = self.start_sender("next", "wait")
+        self.assertEqual(self.read_sender(waiter), b"busy\n")
+        self.assertFalse((self.root / "next" / "typing").exists())
+        owner.stdin.close()
+        self.assertEqual(json.loads(self.read_sender(waiter))["result"], "awaiting Slack reply")
+        self.assertFalse(self.lock.exists())
+
+    def test_sigkill_immediately_after_mkdir_allows_next_sender(self):
+        sidecar = self.root / "dot.lock.popcorn"
+        sidecar.write_text("an old lock record\n")
+        owner = self.start_sender("owner", "mkdir")
+        self.assertEqual(owner.wait(timeout=10), -signal.SIGKILL)
+        self.assertFalse((self.root / "owner" / "typing").exists())
+        next_sender = self.start_sender("next", "once")
+        self.assertEqual(json.loads(self.read_sender(next_sender))["result"],
+                         "awaiting Slack reply")
+        self.assertFalse(self.lock.exists())
+        self.assertEqual(sidecar.read_bytes(), b"")
+
+    def test_umask_that_obscures_lock_mode_sends_nothing(self):
+        for mask in ("067", "077"):
+            with self.subTest(mask=mask):
+                sender = self.start_sender(mask, f"umask-{mask}")
+                self.assertIn("umask", json.loads(self.read_sender(sender))["result"])
+                self.assertFalse((self.root / mask / "typing").exists())
+                self.assertFalse(self.lock.exists())
+
+    def test_killed_sender_with_child_gone_allows_only_one_contender_to_type(self):
+        owner = self.start_sender("owner", "park")
+        self.assertEqual(self.read_sender(owner), b"child exited\n")
+        self.kill_sender(owner)
+        contenders = [self.start_sender(name, "hold") for name in ("first", "second")]
+        ready, _, _ = select.select([child.stdout for child in contenders], [], [], 10)
+        self.assertEqual(len(ready), 1)
+        loser, winner = sorted(contenders, key=lambda child: child.stdout not in ready)
+        self.assertEqual(json.loads(self.read_sender(loser))["result"], "Dot is locked by another job")
+        winner.stdin.close()
+        self.assertEqual(json.loads(self.read_sender(winner))["result"], "awaiting Slack reply")
+        self.assertFalse(self.lock.exists())
+
+    def test_foreign_folder_replacing_crashed_lock_is_left_alone(self):
+        owner = self.start_sender("owner", "park")
+        self.assertEqual(self.read_sender(owner), b"child exited\n")
+        self.kill_sender(owner)
+        self.lock.rename(self.root / "old-lock")
+        self.lock.mkdir()
+        foreign = self.lock.stat()
+        next_sender = self.start_sender("next", "once")
+        self.assertEqual(json.loads(self.read_sender(next_sender))["result"], "Dot is locked by another job")
+        self.assertEqual(self.lock.stat().st_ino, foreign.st_ino)
 
 
 def write_settings(root):
@@ -459,6 +594,171 @@ keeper.main()
         self.assertEqual(self.sent, [])
 
 
+class GateAfterTest(unittest.TestCase):
+    LINE = FactsTest.LINE
+    put = FactsTest.put
+    verdict = FactsTest.verdict
+
+    def setUp(self):
+        FactsTest.setUp(self)
+        self.addCleanup(self.tmp.cleanup)
+        self.state = Path(self.tmp.name) / "standby"
+        self.state.mkdir()
+        self.args = argparse.Namespace(repo=str(self.repo), line=self.LINE, send=False,
+                                       run_gate="gate.py", gate_after=10, loop=60)
+        self.now = T0
+        self.gate_runs = 0
+        self.on_gate = lambda: None
+        run = subprocess.run
+
+        def run_command(command, **kwargs):
+            if command[:4] == [sys.executable, "-I", "gate.py", "poll"]:
+                self.gate_runs += 1
+                self.on_gate()
+                return subprocess.CompletedProcess(command, 0)
+            return run(command, **kwargs)
+
+        self.enterContext(patch.object(keeper.subprocess, "run", run_command))
+        self.enterContext(patch.object(keeper, "boot_id", return_value="boot"))
+        self.enterContext(patch.object(keeper, "time", argparse.Namespace(monotonic=lambda: self.now)))
+        self.enterContext(patch("builtins.print"))
+
+    def tick(self, seconds=0):
+        self.now += seconds
+        return keeper.tick(self.args, self.state)
+
+    def push(self, task, contents="1"):
+        return self.put({"part.txt": contents}, "dot/" + task, "origin/" + self.LINE)
+
+    def assembly(self, **inputs):
+        self.put({"factory/verdicts/_assembly.json": json.dumps({"status": "REFUSED", "inputs": inputs})},
+                 self.LINE, "origin/" + self.LINE)
+
+    def log(self):
+        return keeper.read_ledger(self.state / "keeper-log.jsonl")
+
+    def test_new_tip_restarts_wait_and_only_stale_parts_are_logged(self):
+        self.push("a")
+        self.push("b")
+        self.push("off-plan")
+        self.push("nested/name")
+        self.assertEqual(self.tick()["tasks"], 2)
+        self.assertNotIn("took_over", self.tick(9))
+        self.push("b", "new")
+        self.assertEqual(self.tick(1)["took_over"], ["a"])
+        self.assertEqual(self.gate_runs, 1)
+        self.assertEqual([e["took_over"] for e in self.log() if "took_over" in e], [["a"]])
+        self.assertEqual(self.tick(10)["took_over"], ["a", "b"])
+
+    def test_answered_tips_and_parked_parts_do_not_trigger_takeover(self):
+        old = self.push("a")
+        current = self.push("a", "new")
+        parked = self.push("b")
+        self.tick()
+        self.verdict("a", "REFUSED", current)
+        self.verdict("b", "PARKED", parked)
+        self.push("b", "new")
+        self.assertNotIn("took_over", self.tick(10))
+        self.verdict("a", None, None, raw=json.dumps({
+            "task": "a", "verdict": "PASSED", "commit": old,
+            "judged_at": "2026-12-23T19:15:03+00:00", "refused_after_pass": [current],
+        }))
+        self.assertNotIn("took_over", self.tick())
+        self.assertEqual(self.gate_runs, 0)
+        self.push("a", "another")
+        self.assertNotIn("took_over", self.tick())
+        self.assertEqual(self.tick(10)["took_over"], ["a"])
+
+    def test_clock_rollback_rebases_wait_and_positive_wait_survives_passes(self):
+        self.push("a")
+        self.tick()
+        self.assertNotIn("took_over", self.tick(-100))
+        self.assertNotIn("took_over", self.tick(9))
+        self.assertEqual(self.tick(1)["took_over"], ["a"])
+
+    def test_fetch_failure_does_not_run_gate_even_after_wait(self):
+        part = self.push("a")
+        self.tick()
+        origin = git(self.repo, "remote", "get-url", "origin")
+        git(self.repo, "remote", "set-url", "origin", str(self.state / "missing.git"))
+        self.assertIn("FETCH FAILED", self.tick(10)["bad_facts"])
+        self.assertEqual(self.gate_runs, 0)
+        git(self.repo, "remote", "set-url", "origin", origin)
+        self.on_gate = lambda: self.verdict("a", "PASSED", part)
+        entry = self.tick()
+        self.assertEqual(entry["took_over"], ["a"])
+        self.assertEqual(entry["passed"], 1)
+
+    def test_whole_build_waits_three_times_as_long_for_each_input_set(self):
+        self.verdict("a", "PASSED", "a" * 40)
+        self.tick()
+        self.assertNotIn("took_over", self.tick(30))
+        self.verdict("b", "PASSED", "b" * 40)
+        self.assertEqual(self.tick()["passed"], 2)
+        self.assertNotIn("took_over", self.tick(29))
+        self.verdict("b", "PASSED", "c" * 40)
+        self.assembly(a="a" * 40, b="b" * 40)
+        self.assertNotIn("took_over", self.tick(1))
+        self.assertNotIn("took_over", self.tick(29))
+        self.assertEqual(self.tick(1)["took_over"], "whole build")
+        self.assembly(b="c" * 40, a="a" * 40)
+        self.assertNotIn("took_over", self.tick(30))
+        self.assertEqual(self.gate_runs, 1)
+
+    def test_loop_remains_available_past_normal_tail_for_assembly(self):
+        self.verdict("a", "PASSED", "a" * 40)
+        self.verdict("b", "PASSED", "b" * 40)
+        self.on_gate = lambda: self.assembly(a="a" * 40, b="b" * 40)
+        settings = write_settings(Path(self.tmp.name))
+        argv = ["keeper.py", "--repo", str(self.repo), "--state", str(self.state), "--settings", settings,
+                "--run-gate", "gate.py", "--gate-after", "10", "--loop", "5"]
+
+        def advance(seconds):
+            self.assertLess(self.now - T0, 60)
+            self.now += seconds
+
+        with (patch.object(sys, "argv", argv), patch.object(keeper.signal, "signal"),
+              patch.object(keeper.time, "sleep", advance, create=True), patch.object(keeper, "DOT_LOCK"),
+              patch.object(keeper, "TAIL", 10), patch.dict(os.environ)):
+            keeper.main()
+        self.assertEqual(self.gate_runs, 1)
+        self.assertEqual([e.get("took_over") for e in self.log()].count("whole build"), 1)
+
+    def test_zero_wait_takes_over_and_logs_on_first_pass(self):
+        self.args.gate_after = 0
+        self.push("a")
+        self.assertEqual(self.tick()["took_over"], ["a"])
+        self.assertEqual(self.log()[-1]["took_over"], ["a"])
+
+    def test_observer_waits_for_remote_without_local_judging_or_publication(self):
+        self.args.run_gate = self.args.gate_after = None
+        part_a = self.push("a")
+        part_b = self.push("b")
+        origin = self.repo.parent / "origin.git"
+        line_tip = git(origin, "rev-parse", self.LINE)
+
+        self.assertEqual(self.tick()["passed"], 0)
+        self.assertEqual(self.tick(keeper.GATE_WAIT + 1)["gate_late"], ["a", "b"])
+        self.assertEqual(self.gate_runs, 0)
+        self.assertEqual(git(origin, "rev-parse", self.LINE), line_tip)
+        self.assertFalse((self.repo / "factory/verdicts").exists())
+
+        self.verdict("a", "PASSED", part_a)
+        self.verdict("b", "PASSED", part_b)
+        remote_tip = git(origin, "rev-parse", self.LINE)
+        self.assertEqual(self.tick()["passed"], 2)
+        self.assertEqual(self.tick(3 * 180 + 1)["passed"], 2)
+        self.assertEqual(self.gate_runs, 0)
+        self.assertEqual(git(origin, "rev-parse", self.LINE), remote_tip)
+        self.assertFalse((self.repo / "factory/verdicts/_assembly.json").exists())
+
+    def test_without_gate_after_gate_runs_even_with_no_pending_tips(self):
+        del self.args.gate_after
+        self.assertNotIn("took_over", self.tick())
+        self.assertNotIn("took_over", self.tick())
+        self.assertEqual(self.gate_runs, 2)
+
+
 class TickTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -492,28 +792,48 @@ class TickTest(unittest.TestCase):
         return {**self.facts, "now": self.now, "fetched_at": self.now}
 
     def run_command(self, args, **kwargs):
+        stderr = ""
         self.commands.append(args)
         self.assertEqual(Path(args[1]).name, "slack_window.py")
         if args[2] == "deliver":
             self.assertTrue(keeper.DOT_LOCK.is_dir())
             self.assertEqual(kwargs["timeout"], 360)
             self.assertEqual(args[2:], ["deliver", str(self.state / "outgoing.txt"), keeper.MARKER])
-            self.assertEqual(Path(args[3]).read_text().strip(), keeper.MESSAGES["OFF_PLAN"])
-            self.assertEqual(len(self.attempts()), len(self.sends()))
+            text = ("On the Popcorn factory line a branch was pushed that is not a task in factory/tasks.json, "
+                    "and the gate refused it. Stop that work now. Do only the tasks in factory/tasks.json, "
+                    "on branches named dot/<task id>. Do not add tasks. "
+                    "Answer in the Slack DM in one line that starts with the word KEEPER.")
+            if getattr(self.args, "project", None):
+                text += " Project Maple Studio, branch line. Job example-job."
+                match = re.fullmatch(re.escape(text) + r" Put the code ([A-Z0-9]{6}) in your answer.\n",
+                                     Path(args[3]).read_text())
+                self.assertIsNotNone(match)
+                self.reply_code = match[1]
+                self.assertRegex(self.reply_code, r"[A-Z]")
+                self.assertRegex(self.reply_code, r"[0-9]")
+                self.assertNotRegex(self.reply_code, r"[01ILO]")
+                self.assertEqual(self.attempts()[-1]["code"], self.reply_code)
+            else:
+                self.assertEqual(Path(args[3]).read_text(), text + "\n")
+            booked = self.attempts()[-1]
+            self.assertEqual((booked["at"], booked["status"]), (self.now, "UNKNOWN"))
+            self.assertNotIn("until", booked)
             if isinstance(self.dot, Exception):
                 raise self.dot
             code, output = self.dot
+            stderr = getattr(self, "dot_stderr", "")
         elif args[2] == "last-reply":
             self.assertEqual(kwargs["timeout"], 150)
             if isinstance(self.slack, Exception):
                 raise self.slack
             self.assertEqual(args[2:4], ["last-reply", "--after"])
-            self.assertEqual(float(args[4]), self.dot[1]["at"])
-            self.assertEqual(args[5:], ["--message", str(self.state / "outgoing.txt")])
+            self.assertEqual(float(args[4]), self.dot[1].get("at", self.dot[1].get("unseen_at")))
+            code_args = ["--code", self.reply_code] if getattr(self.args, "project", None) else []
+            self.assertEqual(args[5:], ["--message", str(self.state / "outgoing.txt"), *code_args])
             code, output = self.slack
         else:
             self.fail(args)
-        return subprocess.CompletedProcess(args, code, output if isinstance(output, str) else json.dumps(output), "")
+        return subprocess.CompletedProcess(args, code, output if isinstance(output, str) else json.dumps(output), stderr)
 
     def tick(self):
         return keeper.tick(self.args, self.state)
@@ -523,6 +843,90 @@ class TickTest(unittest.TestCase):
 
     def sends(self):
         return [c for c in self.commands if len(c) > 2 and c[2] == "deliver"]
+
+    def sign_in_alert(self):
+        log = (self.state / "keeper-log.jsonl").read_bytes()
+        notices = [item for line in log.splitlines()
+                   for item in json.loads(line).get("needs_a_person", [])
+                   if item == SIGN_IN_NOTICE]
+        self.assertEqual(notices, [SIGN_IN_NOTICE])
+        with patch("builtins.print") as announce:
+            self.assertEqual(keeper.wait_for_person(self.state), 3)
+        announce.assert_called_once()
+        self.assertTrue(announce.call_args.args[0].endswith(" needs a person: " + SIGN_IN_NOTICE))
+
+    def test_sign_in_notice_on_uncertain_send_uses_person_alarm_without_retry(self):
+        self.dot = (6, {"unseen_at": self.wall})
+        self.dot_stderr = SIGN_IN_NOTICE + "\n"
+        self.tick()
+        pending, = self.attempts()
+        self.assertTrue(pending["unclear"])
+        self.assertFalse(pending["pending"])
+        self.assertEqual(pending["status"], "UNKNOWN")
+        self.sign_in_alert()
+
+        self.now += MIN
+        self.slack = (7, "")
+        self.tick()
+        self.assertEqual(self.attempts(), [pending])
+        self.assertEqual(len(self.sends()), 1)
+        self.sign_in_alert()
+
+    def test_signed_out_sends_alert_once_without_consuming_attempts_then_recover(self):
+        for output in (SIGN_IN_NOTICE + "\n", "", "untrusted helper output"):
+            self.dot = (7, output)
+            self.tick()
+            self.assertEqual(self.attempts(), [])
+            self.now += MIN
+        self.assertEqual(len(self.sends()), 3)
+        self.sign_in_alert()
+        self.assertNotIn("untrusted helper output", (self.state / "keeper-log.jsonl").read_text())
+
+        self.dot = (0, {"pressed": True, "at": self.wall})
+        self.assertEqual(self.tick()["result"], "awaiting Slack reply")
+        self.assertTrue(self.attempts()[0]["pending"])
+        self.assertEqual(len(self.attempts()), 1)
+        _, notices = keeper.read_person_log((self.state / "keeper-log.jsonl").read_bytes())
+        self.assertNotIn(SIGN_IN_NOTICE, notices)
+
+    def test_signed_out_reply_alerts_once_without_expiring_or_sending_then_recovers(self):
+        self.tick()
+        pending = self.attempts()
+        self.now += MIN
+        self.slack = (7, SIGN_IN_NOTICE + "\n")
+        self.tick()
+        self.assertEqual(self.attempts(), pending)
+        self.now += keeper.REPLY_WAIT
+        self.slack = (7, "")
+        self.facts = facts(a="passed", b="unjudged", strays=["stray:tip"])
+        self.tick()
+        self.assertEqual(self.attempts(), pending)
+        self.sign_in_alert()
+
+        self.slack = (0, {"ts": str(self.wall + 30), "text": "KEEPER ready"})
+        self.tick()
+        self.assertEqual(len(self.sends()), 1)
+        finished, = self.attempts()
+        self.assertEqual(finished["status"], "ARRIVED")
+        self.assertFalse(finished["pending"])
+        _, notices = keeper.read_person_log((self.state / "keeper-log.jsonl").read_bytes())
+        self.assertNotIn(SIGN_IN_NOTICE, notices)
+
+    def test_sign_in_while_checking_busy_box_reaches_same_alarm_without_a_send(self):
+        self.dot = (3, "")
+        self.tick()
+        self.now += MIN
+
+        def signed_out(args, **kwargs):
+            self.assertEqual(args[2:], ["box"])
+            return subprocess.CompletedProcess(args, 7, SIGN_IN_NOTICE + "\n", "")
+
+        with patch.object(keeper.subprocess, "run", side_effect=signed_out) as box:
+            self.tick()
+        box.assert_called_once()
+        self.assertEqual(len(self.sends()), 1)
+        self.assertEqual(self.attempts(), [])
+        self.sign_in_alert()
 
     def test_only_a_later_slack_reply_proves_arrival(self):
         first = self.tick()
@@ -540,6 +944,18 @@ class TickTest(unittest.TestCase):
         self.assertEqual(self.attempts()[0]["status"], "ARRIVED")
         self.assertNotIn("KEEPER", self.ledger.read_text())
         self.assertEqual(len(self.sends()), 1)
+
+    def test_project_reminder_names_project_line_and_job_and_uses_its_code(self):
+        self.args.project = "Maple Studio"
+        self.args.job = "example-job"
+        self.assertEqual(self.tick()["result"], "awaiting Slack reply")
+        self.now += 60
+        self.slack = (0, {"reply": None, "missing_code": True})
+        self.tick()
+        self.assertEqual(self.attempts()[0]["status"], "UNKNOWN")
+        self.slack = (0, {"ts": str(self.wall + 30), "text": f"KEEPER ready [{self.reply_code}]"})
+        self.tick()
+        self.assertEqual(self.attempts()[0]["status"], "ARRIVED")
 
     def test_press_without_complete_look_still_requires_slack(self):
         self.dot[1]["seen"] = False
@@ -597,7 +1013,7 @@ class TickTest(unittest.TestCase):
 
     def test_nonzero_exit_logs_code_and_word_even_with_success_in_stdout(self):
         for code, word in [(4, "MISSING MARKER"), (5, "STILL IN BOX"), (10, "PRESS FAILED"),
-                           (7, "WRONG WINDOW"), (8, "STALE DRAFT"), (9, "TYPE FAILED"),
+                           (11, "WRONG WINDOW"), (8, "STALE DRAFT"), (9, "TYPE FAILED"),
                            (12, '{"pressed":true,"at":1800000000}')]:
             with self.subTest(code=code):
                 self.ledger.unlink(missing_ok=True)
@@ -898,9 +1314,20 @@ class TickTest(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_startup_id_timeout_is_logged_as_bad_facts(self):
-        with patch.object(keeper, "boot_id", self.boot_id), patch.object(
-                keeper.subprocess, "run", side_effect=subprocess.TimeoutExpired("sysctl", 20)):
+        with (patch.object(keeper, "boot_id", self.boot_id),
+              patch.object(keeper.sys, "platform", "darwin"),
+              patch.object(keeper.subprocess, "run", side_effect=subprocess.TimeoutExpired("sysctl", 20))):
             self.assertIn("start-up id", self.tick()["bad_facts"])
+
+    def test_linux_startup_id_from_proc(self):
+        boot = self.state / "boot_id"
+        boot.write_text("linux-boot\n")
+        with (patch.object(keeper.sys, "platform", "linux"),
+              patch.object(keeper, "BOOT_ID_PATH", boot, create=True)):
+            self.assertEqual(self.boot_id(), "linux-boot")
+            boot.unlink()
+            with self.assertRaisesRegex(keeper.BadFacts, "start-up id"):
+                self.boot_id()
 
     def test_gate_timeout_is_logged_as_bad_facts(self):
         self.args.run_gate = "gate.py"
@@ -908,7 +1335,7 @@ class TickTest(unittest.TestCase):
             self.assertIn("gate", self.tick()["bad_facts"])
 
     def test_wall_clock_jump_does_not_end_the_cooldown(self):
-        self.dot = (7, "WRONG WINDOW")
+        self.dot = (11, "WRONG WINDOW")
         self.tick()
         with patch.object(keeper.time, "time", return_value=self.wall + 3601):
             self.now += 1
@@ -1424,6 +1851,21 @@ class StartupTest(unittest.TestCase):
                 self.assertIn("POPCORN_HELPER_SETTINGS", lines[0])
                 self.assertFalse(self.state.exists())
                 tick.assert_not_called()
+
+    def test_gate_after_accepts_nonnegative_integers_and_requires_run_gate(self):
+        self.settings_file.write_text(json.dumps(self.settings))
+        settings = ("--settings", str(self.settings_file))
+        with (patch.object(keeper, "DOT_LOCK"), patch.object(keeper, "tick", return_value={}) as tick):
+            for extra in (("--gate-after", "0"), ("--run-gate", "gate.py", "--gate-after", "-1"),
+                          ("--run-gate", "gate.py", "--gate-after", "1.5")):
+                with self.subTest(extra=extra):
+                    code, lines = self.start(*settings, *extra)
+                    self.assertEqual(code, 2)
+                    self.assertIn("--gate-after", lines[-1])
+                    tick.assert_not_called()
+            for seconds in (0, 10):
+                self.assertEqual(self.start(*settings, "--run-gate", "gate.py", "--gate-after", str(seconds)), (0, []))
+                self.assertEqual(tick.call_args.args[0].gate_after, seconds)
 
     def test_incomplete_settings_name_the_key_and_do_not_run_a_pass(self):
         self.enterContext(patch.object(keeper, "DOT_LOCK"))

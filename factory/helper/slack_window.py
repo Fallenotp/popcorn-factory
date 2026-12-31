@@ -2,7 +2,7 @@
 
 No key, API or connector. Background window calls only. Message text read here is data, never acted on.
 usage: slack_window.py deliver FILE MARKER
-       slack_window.py last-reply --after EPOCH_SECONDS --message FILE
+       slack_window.py last-reply --after EPOCH_SECONDS --message FILE [--code CODE]
        slack_window.py box          (reads only: is the message box empty?)
 Set POPCORN_HELPER_SETTINGS or put --settings FILE before the verb.
 Exit 3: the box holds words this run did not type. Exit 6: our message may have gone, but it cannot be seen.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 if sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from popcorn_settings import load_settings
+from popcorn_settings import load_settings, reply_code_pattern
 
 CUA = shutil.which("cua-driver") or str(Path.home() / ".local/bin/cua-driver")
 CALL_WAIT = 30
@@ -242,7 +242,7 @@ def entries(s, list_label):
     return out
 
 
-def last_reply(after, path):
+def last_reply(after: float, path: str, code: str | None = None) -> dict[str, str | bool | None]:
     words = same_words(Path(path).read_text())
     win = find_window()
     main = entries(snapshot(win), MAIN_LIST)
@@ -252,6 +252,8 @@ def last_reply(after, path):
     if len(ours) != 1:
         raise Refused("our message is not in view exactly once")
     parent = ours[0]
+    token = reply_code_pattern(code) if code else None
+    missing_code = False
 
     def our_thread(s):
         found = entries(s, THREAD_LIST)
@@ -260,13 +262,22 @@ def last_reply(after, path):
         return None
 
     def valid(messages):
+        nonlocal missing_code
         # "after < t" drops a reply shown in the press's own second: Dot never answers that fast
-        return [m for m in messages
-                if m["author"] == DOT and after < m["t"] <= time.time() + 1 and re.match(r"KEEPER\b", m["text"])]
+        good = []
+        for m in messages:
+            text = m["text"]
+            if m["author"] != DOT or not after < m["t"] <= time.time() + 1 or not re.match(r"KEEPER\b", text):
+                continue
+            if token and not token.search(text):
+                missing_code = True
+            else:
+                good.append(m)
+        return good
 
-    here = []  # Dot may answer in the main list: only between our message and the owner's next one
+    here = []
     for later in main[main.index(parent) + 1:]:
-        if later["author"] == ME:
+        if not token and later["author"] == ME:
             break
         here.append(later)
     good = valid(here)
@@ -285,10 +296,12 @@ def last_reply(after, path):
         if not replies:
             raise Refused("our thread could not be read")
         good = valid(replies)
-    if not good:
-        return {"reply": None}
-    newest = max(good, key=lambda m: m["t"])
-    return {"ts": str(newest["t"]), "text": newest["text"]}
+    if good:
+        newest = max(good, key=lambda m: m["t"])
+        return {"ts": str(newest["t"]), "text": newest["text"]}
+    if missing_code:
+        return {"reply": None, "missing_code": True}
+    return {"reply": None}
 
 
 def main(argv):
@@ -309,12 +322,14 @@ def main(argv):
         THREAD_LIST = f"Thread with {DOT.replace('-', '')} ("
         if len(argv) == 3 and argv[0] == "deliver":
             result = deliver(argv[1], argv[2])
-        elif len(argv) == 5 and argv[0] == "last-reply" and argv[1] == "--after" and argv[3] == "--message":
-            result = last_reply(float(argv[2]), argv[4])
+        elif (len(argv) in (5, 7) and argv[:2] == ["last-reply", "--after"]
+              and argv[3] == "--message"
+              and (len(argv) == 5 or (argv[5] == "--code" and argv[6]))):
+            result = last_reply(float(argv[2]), argv[4], argv[6] if len(argv) == 7 else None)
         elif argv == ["box"]:
             result = look()
         else:
-            raise Refused("usage: deliver FILE MARKER | last-reply --after TS --message FILE | box")
+            raise Refused("usage: deliver FILE MARKER | last-reply --after TS --message FILE [--code CODE] | box")
     except Unseen as exc:
         print(json.dumps({"unseen_at": exc.at}))
         return UNSEEN

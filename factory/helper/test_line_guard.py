@@ -41,15 +41,17 @@ class LineGuardTests(unittest.TestCase):
         self.push(self.gate)
         self.git(self.root, "clone", "-b", LINE, str(self.remote), str(self.actor))
 
-    def git(self, repo, *args):
+    def git(self, repo, *args, input_text=None):
         result = subprocess.run(
             ["git", "-C", str(repo), *args],
             env=self.env, capture_output=True, text=True, timeout=15,
+            input=input_text,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         return result.stdout.strip()
 
-    def commit(self, repo, title, name="change.txt", contents=None, author=None):
+    def commit(self, repo, title, name="change.txt", contents=None, author=None,
+               key=None):
         path = repo / name
         with path.open("a") as file:
             file.write(contents if contents is not None else title + "\n")
@@ -57,8 +59,34 @@ class LineGuardTests(unittest.TestCase):
         args = ["commit", "-m", title]
         if author:
             args.extend(("--author", author))
-        self.git(repo, *args)
+        if key is not None:
+            args.append("-S")
+        self.git(repo, *self.signing_args(key), *args)
         return self.git(repo, "rev-parse", "HEAD")
+
+    def signing_args(self, key):
+        if key is None:
+            return []
+        return ["-c", "gpg.format=ssh", "-c", f"user.signingkey={key}"]
+
+    def make_key(self, name):
+        key = self.root / name
+        result = subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)],
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return key
+
+    def server_key(self):
+        key = self.make_key("tester")
+        (self.root / "allowed signers").write_text(
+            "tester@example.invalid " + key.with_suffix(".pub").read_text()
+        )
+        return key
+
+    def check_signers(self, signers="allowed signers"):
+        return self.run_guard([*self.check_args(), "--signers", signers])
 
     def push(self, repo, rewrite=False):
         refspec = ("+" if rewrite else "") + f"HEAD:{REF}"
@@ -186,6 +214,115 @@ class LineGuardTests(unittest.TestCase):
         self.push(self.actor)
         self.observe()
         self.assert_alarm(self.run_guard(self.check_args()), stray)
+
+    def test_signers_file_must_be_readable_and_nonempty(self):
+        missing = self.root / "missing signers"
+        empty = self.root / "empty signers"
+        empty.write_text(" \n")
+        directory = self.root / "signers directory"
+        directory.mkdir()
+        unreadable = self.root / "unreadable signers"
+        unreadable.write_text("signer")
+        unreadable.chmod(0)
+        for path in (missing, empty, directory, unreadable):
+            with self.subTest(path=path.name):
+                result = self.check_signers(str(path))
+                self.assert_unknown(result)
+                self.assertTrue(result.stdout.startswith("Cannot tell:"), result.stdout)
+
+    def test_signed_commit_passes_only_with_signers_option(self):
+        signed = self.commit(self.actor, "tester verdict", key=self.server_key())
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.run_guard(self.check_args()), signed)
+        self.assert_clean(self.check_signers())
+
+    def test_signed_commits_surrounding_unsigned_commits_do_not_cover_them(self):
+        key = self.server_key()
+        tester = "Tester <tester@example.invalid>"
+        self.commit(self.actor, "signed before", author=tester, key=key)
+        unsigned = self.commit(self.actor, "unsigned direct push")
+        forged = self.commit(self.actor, "forged tester", author=tester)
+        self.commit(self.actor, "signed after", author=tester, key=key)
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), unsigned, forged)
+
+    def test_signers_option_overrides_checkout_verifier_and_trust_config(self):
+        key = self.server_key()
+        other = self.make_key("other")
+        wrong_signers = self.root / "other signers"
+        wrong_signers.write_text(
+            "other@example.invalid " + other.with_suffix(".pub").read_text()
+        )
+        self.git(self.gate, "config", "gpg.ssh.allowedSignersFile", str(wrong_signers))
+        self.git(self.gate, "config", "gpg.ssh.program", "false")
+        self.git(self.gate, "config", "gpg.minTrustLevel", "ultimate")
+        self.commit(self.actor, "tester signature", key=key)
+        stray = self.commit(self.actor, "other signature", key=other)
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), stray)
+
+    def test_altered_signed_commit_alarms(self):
+        signed = self.commit(self.actor, "original message", key=self.server_key())
+        original = self.git(self.actor, "cat-file", "commit", signed)
+        altered = self.git(self.actor, "hash-object", "-t", "commit", "-w", "--stdin",
+                           input_text=original.removesuffix("original message")
+                           + "altered message\n")
+        self.git(self.actor, "update-ref", "HEAD", altered)
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), altered)
+
+    def test_signed_merge_covers_only_second_parent_history(self):
+        key = self.server_key()
+        first_parent = self.commit(self.actor, "unsigned first-parent commit", "main.txt")
+        self.git(self.actor, "switch", "-c", "work", self.since)
+        self.commit(self.actor, "first side commit")
+        self.commit(self.actor, "second side commit")
+        self.git(self.actor, "switch", LINE)
+        self.git(self.actor, *self.signing_args(key), "merge", "--no-ff", "-S", "work",
+                 "-m", "tester judged work")
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), first_parent)
+        self.assert_clean(self.approve(first_parent))
+        self.assert_clean(self.check_signers())
+
+    def test_signed_octopus_merge_does_not_cover_third_parent(self):
+        key = self.server_key()
+        self.git(self.actor, "switch", "-c", "reviewed")
+        self.commit(self.actor, "reviewed side commit", "reviewed.txt")
+        self.git(self.actor, "switch", "-c", "other", self.since)
+        other = self.commit(self.actor, "other side commit", "other.txt")
+        self.git(self.actor, "switch", LINE)
+        self.git(self.actor, *self.signing_args(key), "merge", "--no-ff", "-S",
+                 "reviewed", "other", "-m", "signed octopus")
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), other)
+
+    def test_unsigned_merge_does_not_cover_side_history(self):
+        self.server_key()
+        self.git(self.actor, "switch", "-c", "work")
+        side = self.commit(self.actor, "unreviewed side commit")
+        self.git(self.actor, "switch", LINE)
+        self.git(self.actor, "merge", "--no-ff", "--no-gpg-sign", "work", "-m",
+                 "unsigned merge")
+        merge = self.git(self.actor, "rev-parse", "HEAD")
+        self.push(self.actor)
+        self.observe()
+        self.assert_alarm(self.check_signers(), side, merge)
+
+    def test_force_push_alarms_even_when_signed(self):
+        self.commit(self.gate, "trusted before rewrite")
+        self.push(self.gate)
+        rewritten = self.commit(self.actor, "signed rewrite", key=self.server_key())
+        self.push(self.actor, rewrite=True)
+        self.observe()
+        (line,) = self.assert_alarm(self.check_signers(), rewritten)
+        self.assertIn("history rewritten", line)
 
     def test_report_one_line_per_stray_with_safe_display(self):
         first = self.commit(self.actor, "escape\x1b[31m", "with\nnewline.txt")

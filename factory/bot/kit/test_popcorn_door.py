@@ -1,6 +1,7 @@
 import fcntl
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -10,6 +11,7 @@ import tempfile
 import time
 import unittest
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 from io import StringIO
@@ -27,6 +29,7 @@ JOB = "hello-world"
 BUILD = f"factory/builds/{JOB}"
 LINE = "factory/popcorn-line"
 TASK = "write-greeting"
+SIGN_IN_NOTICE = "Slack needs you to sign in again."
 FAKE = r'''
 import json, subprocess, sys, time
 from pathlib import Path
@@ -46,8 +49,14 @@ if tool == 'slack':
         if controls.get('observe_answer'):
             (base / 'during-answer').write_text(state.read_text())
         if 'reply_exit' in controls:
+            if output := controls.get('reply_error'):
+                print(output)
             sys.exit(controls['reply_exit'])
-        print(json.dumps(controls.get('reply', {'text': 'KEEPER ready', 'ts': str(time.time())})))
+        words = controls.get('reply_words', 'KEEPER ready')
+        if '--code' in args:
+            words += ' ' + args[args.index('--code') + 1]
+        print(json.dumps(controls.get('reply', {'text': words,
+                                                'ts': str(time.time())})))
     else:
         if message.startswith('GO '):
             (base / 'during-go').write_text(state.read_text())
@@ -62,6 +71,8 @@ if tool == 'slack':
                     log.write(kind + '\n')
         if code == 6:
             print(json.dumps({'unseen_at': time.time()}))
+            if notice := controls.get('unseen_notice'):
+                print(notice, file=sys.stderr)
         elif code:
             print('raw send failure')
         else:
@@ -70,7 +81,8 @@ if tool == 'slack':
         sys.exit(code)
 elif tool == 'line_guard' and args[0] == 'approve':
     tip = subprocess.check_output(['git', '-C', str(base / 'remote.git'), 'rev-parse',
-                                   'refs/heads/factory/popcorn-line'], text=True).strip()
+                                   'refs/heads/' + controls.get('line', 'factory/popcorn-line')],
+                                  text=True).strip()
     assert sys.argv[-1] != tip
     sys.exit(controls.get('approve', 0))
 elif tool == 'grokctl':
@@ -86,6 +98,7 @@ else:
         sys.dont_write_bytecode = True
         sys.path.insert(0, controls['probe_keeper'])
         import keeper
+        keeper.boot_id = lambda: controls['boot_id']
         from types import SimpleNamespace
         state = Path(args[args.index('--state') + 1])
         params = SimpleNamespace(repo=args[args.index('--repo') + 1],
@@ -116,6 +129,79 @@ else:
     print(f'{name} detail', flush=True)
     sys.exit(code)
 '''
+SHARED_CHAT = r'''
+import json, sys, time
+from datetime import datetime
+from pathlib import Path
+
+root = Path(__file__).parent
+args = sys.argv[1:]
+if args[0] == '--settings':
+    args = args[2:]
+if args[0] == 'last-reply':
+    import slack_impl as window
+    sys.modules['slack_window'] = window
+    from test_slack_window import Slack
+    slack = Slack(json.loads((root / 'window.json').read_text()))
+    slack.now = datetime(2026, 1, 1, 13).timestamp()
+    window.call = slack.call
+    window.time.time = lambda: slack.now
+    sys.exit(window.main(['--settings', str(root / 'settings.json'), *args]))
+
+text = Path(args[1]).read_text()
+typing = root / 'typing'
+try:
+    typing.mkdir()
+except FileExistsError:
+    (root / 'overlap').touch()
+    raise
+try:
+    assert (root / 'dot.lock').is_dir(), 'sender did not take the shared lock'
+    if text.startswith('GO ') and not (root / 'go-started').exists():
+        (root / 'go-started').touch()
+        deadline = time.monotonic() + 10
+        while not (root / 'reminder-attempted').exists():
+            assert time.monotonic() < deadline, 'keeper did not try to send during GO'
+            time.sleep(0.02)
+    time.sleep(0.15)
+    at = datetime(2026, 1, 1, 12).timestamp() + 2 * len(list(root.glob('sent-*')))
+    scratch = root / 'receipt.tmp'
+    scratch.write_text(json.dumps([at, text]))
+    scratch.rename(root / f'sent-{at}')
+    print(json.dumps({'pressed': True, 'at': at}))
+finally:
+    typing.rmdir()
+'''
+SHARED_KEEPER = r'''
+import sys, time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+import keeper_impl as keeper
+
+root = Path(__file__).parent
+keeper.QUIET_WAIT = keeper.READY_WAIT = -1
+tick = keeper.tick
+
+def send(text, state):
+    result = keeper.send_to_dot(text, state)
+    (root / 'reminder-attempted').touch()
+    deadline = time.monotonic() + 10
+    while result['result'] == 'Dot is locked by another job' and time.monotonic() < deadline:
+        time.sleep(0.02)
+        result = keeper.send_to_dot(text, state)
+    return result
+
+def pass_once(args, state):
+    if not (root / 'go-started').exists():
+        return {}
+    return tick(args, state, send=send)
+
+keeper.tick = pass_once
+if '--loop' in sys.argv:
+    sys.argv[sys.argv.index('--loop') + 1] = '1'
+sys.exit(keeper.main())
+'''
 CLICKS = [{"name": "Open", "target": "#open", "visible": "#panel"}]
 FAKE_VIDEO = r'''
 import json, subprocess, sys
@@ -140,6 +226,72 @@ if mode != "bad json":
 print("last video diagnostic", file=sys.stderr)
 sys.exit(9 if mode == "fail" else 0)
 '''
+
+
+class LinuxProcessTest(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.proc = Path(temp)
+        self.boot_file = self.proc / "sys/kernel/random/boot_id"
+        self.boot_file.parent.mkdir(parents=True)
+        self.boot_file.write_text("first-boot\n")
+        self.enterContext(patch.object(popcorn_door.sys, "platform", "linux"))
+        self.enterContext(patch.object(popcorn_door, "PROC", self.proc, create=True))
+
+    def process(self, pid, group=42, state="S", uid=None):
+        directory = self.proc / str(pid)
+        directory.mkdir()
+        fields = [state, "1", str(group), *["0"] * 16, "500", "0"]
+        (directory / "stat").write_text(f"{pid} (odd ) [name] (here) {' '.join(fields)}\n")
+        uid = os.geteuid() if uid is None else uid
+        (directory / "status").write_text(f"Name:\todd\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+        (directory / "cmdline").write_bytes(b"python\0-o\0with space\0\0")
+        return directory
+
+    def test_identity_and_group_use_start_time_command_owner_and_boot(self):
+        self.process(42)
+        self.process(43, group=77)
+        self.process(44, state="Z")
+        self.process(45, uid=os.geteuid() + 1)
+        self.process(46).joinpath("cmdline").unlink()
+        self.process(47).joinpath("stat").write_bytes(b"incomplete stat")
+        expected = [[500, "first-boot"], ["python", "-o", "with space", ""]]
+        self.assertEqual(identity(42), expected)
+        self.assertEqual(popcorn_door.group_identities(42), {42: expected})
+        for pid in (44, 45, 46, 47, 48, -1, True):
+            with self.subTest(pid=pid):
+                self.assertIsNone(identity(pid))
+        self.boot_file.write_text("next-boot\n")
+        self.assertNotEqual(identity(42), expected)
+        self.boot_file.unlink()
+        self.assertIsNone(identity(42))
+
+    def test_process_that_exits_after_command_read_is_ignored(self):
+        directory = self.process(42)
+        self.assertIsNotNone(identity(42))
+        read = Path.read_bytes
+
+        def exit_after_command(path):
+            result = read(path)
+            if path == directory / "cmdline":
+                shutil.rmtree(directory)
+            return result
+
+        with patch.object(Path, "read_bytes", exit_after_command):
+            self.assertIsNone(identity(42))
+        self.assertFalse(directory.exists())
+
+    def test_resume_rebases_keeper_state_after_a_linux_reboot(self):
+        previous = self.proc / "previous"
+        previous.mkdir()
+        (previous / "memory.json").write_text(json.dumps({"boot": "previous-boot", "started_at": 200}))
+        (previous / "ledger.jsonl").write_text('{"at": 300}\n')
+        resumed = self.proc / "resumed"
+        with patch.object(popcorn_door.time, "monotonic", return_value=150):
+            popcorn_door.carry_keeper_state(previous, resumed)
+        self.assertEqual(json.loads((resumed / "memory.json").read_text()),
+                         {"boot": "first-boot", "started_at": 50})
+        self.assertEqual(json.loads((resumed / "ledger.jsonl").read_text()), {"at": 150})
 
 
 class DoorTest(unittest.TestCase):
@@ -198,6 +350,10 @@ class DoorTest(unittest.TestCase):
                            jobctl=str(self.home / "jobctl"), python=sys.executable)
         self.config_file = self.home / "popcorn.json"
         self.config_file.write_text(json.dumps(self.config))
+        self.dot_lock = self.home / "dot.lock"
+        Path(self.config["settings"]).write_text(json.dumps(dict(
+            sender_name="Example Sender", dot_name="example-helper", lock_dir=str(self.dot_lock))))
+        shutil.copyfile(REF / "popcorn_settings.py", self.home / "popcorn_settings.py")
         self.addCleanup(self.cleanup_processes)
 
     def cleanup_processes(self):
@@ -692,6 +848,129 @@ class DoorTest(unittest.TestCase):
         self.config_file.write_text(json.dumps(cfg))
         self.door("check", 2)
 
+    def test_optional_project_name(self):
+        for name in ("Maple Studio/v2.3-test_run", "A" * 60):
+            self.config_file.write_text(json.dumps(self.config | {"project": name}))
+            self.door("check", 0)
+        for name in ("", "-Maple", "Maple\nStudio", "Maple: Studio", "A" * 61, None, 42):
+            with self.subTest(name=name):
+                self.config_file.write_text(json.dumps(self.config | {"project": name}))
+                self.assertIn("project", self.door("check", 2))
+
+    def test_check_refuses_slack_punctuation_in_project_and_branch(self):
+        for project, line, punctuation in (("Maple--Studio", LINE, "hyphens"),
+                                          ("Maple...Studio", LINE, "dots"),
+                                          ("Maple Studio", "factory/maple--next", "hyphens"),
+                                          ("Maple Studio", "factory/maple's", "apostrophe"),
+                                          ("Maple Studio", 'factory/maple"s', "double quote")):
+            with self.subTest(project=project, line=line):
+                self.config_file.write_text(json.dumps(self.config | {"project": project, "line": line}))
+                self.assertIn(punctuation, self.door("check", 2))
+
+    def test_two_homes_share_chat_and_stop_independently(self):
+        other = DoorTest()
+        self.addCleanup(other.doCleanups)
+        other.setUp()
+        chat = self.home / "chat"
+        chat.mkdir()
+        for name in ("popcorn_settings.py", "add_task_rows.py"):
+            shutil.copyfile(REF / name, chat / name)
+        shutil.copyfile(REF / "keeper.py", chat / "keeper_impl.py")
+        shutil.copyfile(REF / "slack_window.py", chat / "slack_impl.py")
+        shutil.copyfile(HERE.parents[1] / "helper" / "test_slack_window.py", chat / "test_slack_window.py")
+        (chat / "keeper.py").write_text(SHARED_KEEPER)
+        (chat / "slack_window.py").write_text(SHARED_CHAT)
+        settings = chat / "settings.json"
+        settings.write_text(json.dumps(dict(sender_name="Example Sender", dot_name="example-helper",
+                                            lock_dir=str(chat / "dot.lock"))))
+        labels = []
+        homes = (self, other)
+        for home, name, line in zip(homes, ("Maple Studio", "Maple Studio Extra"),
+                                    ("factory/maple", "factory/extra")):
+            home.git(home.remote, "branch", line, LINE)
+            home.git(home.clone, "checkout", "-qb", line, f"origin/{LINE}")
+            home.controls(line=line, line_guard=[None, 0])
+            home.config.update(project=name, line=line, settings=str(settings),
+                               slack=str(chat / "slack_window.py"), keeper=str(chat / "keeper.py"))
+            home.config_file.write_text(json.dumps(home.config))
+            home.door("publish", 0)
+            labels.append(f"Project {name}, branch {line}")
+
+        for home in (self, *homes):
+            home.door("ask", 0)
+        older, *asks = [json.loads(path.read_text()) for path in sorted(chat.glob("sent-*"))]
+
+        def code(text):
+            matches = re.findall(r"Put the code ([A-Z0-9]{6}) in your answer\.", text)
+            self.assertEqual(len(matches), 1, text)
+            return matches[0]
+
+        codes = [code(text) for _, text in asks]
+        older_code = code(older[1])
+        self.assertEqual(len({older_code, *codes}), 3)
+
+        def message(author, at, text, thread=()):
+            stamp = datetime.fromtimestamp(at).strftime("Today at %I:%M:%S %p").replace("at 0", "at ")
+            return dict(author=author, stamp=stamp, text=text.strip(), replies=len(thread), thread=list(thread))
+
+        window = chat / "window.json"
+        main = [message("Example Sender", *ask) for ask in (older, *asks)]
+        at = asks[-1][0] + 2
+        older_reply = message("example-helper", at, f"KEEPER ready {older_code}.")
+        window.write_text(json.dumps([*main, older_reply]))
+        missing = "Saw a KEEPER reply without the code for the latest ask."
+        self.assertEqual(self.door("answer", 0), missing)
+        self.assertEqual(self.timed_door("wait", "--minutes", "1")[0], missing)
+        for home in homes:
+            job = home.home / "state" / JOB / "job.json"
+            old = json.loads(job.read_text())
+            old["ask"]["seen"] = True  # A prior version could record a reply without a code.
+            job.write_text(json.dumps(old))
+            self.assertIn("answer must record", home.door("go", 2))
+        for (_, text), label in zip(asks, labels):
+            self.assertIn(label, text)
+            self.assertIn(f"read back job {JOB}", text)
+
+        for threaded in (False, True):
+            for reverse in (False, True):
+                with self.subTest(threaded=threaded, reverse=reverse):
+                    replies = [message("example-helper", at + 2 + (1 - i if reverse else i),
+                                       f"KEEPER answer {i} [{reply_code.lower()}].")
+                               for i, reply_code in enumerate(codes)]
+                    if threaded:
+                        messages = [message("Example Sender", *ask, [reply]) for ask, reply in zip(asks, replies)]
+                    else:
+                        messages = [*main, *(reversed(replies) if reverse else replies)]
+                    window.write_text(json.dumps(messages))
+                    for i, home in enumerate(homes):
+                        answer = home.door("answer", 0)
+                        self.assertIn(replies[i]["text"], answer)
+                        self.assertNotIn(replies[1 - i]["text"], answer)
+
+        with ThreadPoolExecutor(2) as pool:
+            list(pool.map(lambda home: home.door("go", 0), homes))
+
+        deadline = time.monotonic() + 10
+        while len(sent := list(chat.glob("sent-*"))) < 7:
+            self.assertLess(time.monotonic(), deadline, "one or more sends are missing")
+            time.sleep(0.02)
+        messages = [json.loads(path.read_text())[1] for path in sent if
+                    path.name != f"sent-{older[0]}"]
+        reminder_codes = []
+        for label in labels:
+            own = [message for message in messages if label + "." in message]
+            self.assertEqual(len(own), 3, messages)
+            for kind in ("read back job", "GO for", "these tasks are ready"):
+                self.assertEqual(sum(kind in message for message in own), 1, own)
+            reminder = next(text for text in own if "these tasks are ready" in text)
+            self.assertIn(f"Job {JOB}.", reminder)
+            reminder_codes.append(code(reminder))
+        self.assertEqual(len({older_code, *codes, *reminder_codes}), 5)
+        self.assertFalse((chat / "overlap").exists())
+        self.door("stop", 0, job=None)
+        self.assertNotIn(" alive", self.door("status", 0, job=None))
+        self.assertEqual(other.door("status", 0, job=None).count(" alive"), 3)
+
     def test_valid_plan_passes_check(self):
         self.assertTrue(self.door("check", 0).endswith("PLAN OK"))
 
@@ -766,7 +1045,7 @@ class DoorTest(unittest.TestCase):
         self.config_file.write_text(json.dumps(self.config))
         script = kit / "popcorn_door.py"
         self.assertTrue(self.door("check", 0, script=script).endswith("PLAN OK"))
-        python = "/opt/homebrew/bin/python3.11"
+        python = sys.executable
         command = shlex.join([python, str(script), "--home", str(self.home), "status"])
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
         hook = subprocess.run([python, "-I", "-B", str(kit / "popcorn_guard.py"),
@@ -1164,6 +1443,24 @@ class DoorTest(unittest.TestCase):
                 self.assertEqual(record.read_bytes(), before)
                 self.assertEqual(self.calls(), calls)
 
+    def test_go_size_limit_includes_project_and_branch(self):
+        original = (f"GO for the Popcorn factory line. Start job {JOB}. "
+                    "Follow factory/README.md until every task has a PASSED verdict.")
+        with patch.object(popcorn_door, "GO_MESSAGE_LIMIT", len(original)):
+            self.timed_door("check")
+        self.controls(reply_words=f"KEEPER Maple Studio, {JOB} ready")
+        self.config["project"] = "Maple Studio"
+        self.config_file.write_text(json.dumps(self.config))
+        with patch.object(popcorn_door, "GO_MESSAGE_LIMIT", len(original)):
+            output, _ = self.timed_door("check", code=2)
+            self.assertIn("GO message exceeds", output)
+        self.ready()
+        with (patch.object(popcorn_door, "GO_MESSAGE_LIMIT", len(original)),
+              patch.object(popcorn_door, "start") as start):
+            output, _ = self.timed_door("go", code=2)
+            self.assertIn("GO message exceeds", output)
+            start.assert_not_called()
+
     def assert_gate_refusal(self):
         calls = self.calls()
         directory = self.home / "state" / JOB
@@ -1241,6 +1538,137 @@ class DoorTest(unittest.TestCase):
         self.assertEqual(sleeps, [20])
         self.door("go", 2)
         self.assertEqual((self.home / "presses").read_text().splitlines(), ["ask", "go"])
+
+    def test_deliver_waits_for_dot_lock_and_leaves_foreign_lock_alone(self):
+        self.door("publish", 0)
+        before = self.calls()
+        self.dot_lock.mkdir()
+        output, sleeps = self.timed_door("ask", code=1)
+        self.assertIn("nothing sent", output)
+        self.assertEqual(len(output.splitlines()), 1)
+        self.assertEqual(sum(sleeps), 180)
+        self.assertEqual(self.calls(), before)
+        self.assertTrue(self.dot_lock.is_dir())
+        self.assertEqual(self.timed_door("ask", on_sleep=lambda _: self.dot_lock.rmdir())[0],
+                         f"ASKED {JOB}")
+        self.assertFalse(self.dot_lock.exists())
+        self.dot_lock.mkdir()
+        self.assertIn("KEEPER ready", self.door("answer", 0))
+        self.assertTrue(self.dot_lock.is_dir())
+
+    def test_deliver_refuses_unusable_settings_or_lock_before_sending(self):
+        self.door("publish", 0)
+        before = self.calls()
+        settings = Path(self.config["settings"])
+        valid = json.loads(settings.read_text())
+        self.dot_lock.touch()
+        missing_lock = json.dumps({key: value for key, value in valid.items() if key != "lock_dir"})
+        for content, reason in ((None, "settings"), ("{", "settings"), (missing_lock, "lock_dir"),
+                                (json.dumps(valid | {"lock_dir": "relative"}), "lock_dir"),
+                                (json.dumps(valid), "lock_dir")):
+            with self.subTest(content=content):
+                if content is None:
+                    settings.unlink()
+                else:
+                    settings.write_text(content)
+                output, sleeps = self.timed_door("ask", code=1)
+                self.assertIn(reason, output)
+                self.assertIn("nothing sent", output)
+                self.assertFalse(sleeps)
+                self.assertEqual(self.calls(), before)
+                self.assertTrue(self.dot_lock.is_file())
+
+    def test_deliver_releases_owned_lock_on_every_exit(self):
+        door = popcorn_door.Door(self.home, self.home / "state", self.config, JOB)
+        for outcome in (0, 9, subprocess.TimeoutExpired("sender", 360), OSError(), KeyboardInterrupt()):
+            def send(*args, **kwargs):
+                self.assertTrue(self.dot_lock.is_dir())
+                if isinstance(outcome, BaseException):
+                    raise outcome
+                return subprocess.CompletedProcess(args, outcome)
+
+            with self.subTest(outcome=outcome), patch.object(door, "slack", side_effect=send):
+                if isinstance(outcome, BaseException):
+                    with self.assertRaises(type(outcome)):
+                        door.deliver("message.txt")
+                else:
+                    self.assertEqual(door.deliver("message.txt").returncode, outcome)
+                self.assertFalse(self.dot_lock.exists())
+
+    def test_door_releases_dot_lock_on_sigterm_and_sighup(self):
+        self.door("publish", 0)
+        job = self.home / "state" / JOB / "job.json"
+        published = job.read_bytes()
+        Path(self.config["slack"]).write_text(
+            "import sys\nfrom pathlib import Path\n"
+            "Path(__file__).with_name('typing-started').touch()\n"
+            "sys.stdin.buffer.read(1)\n"
+        )
+        started = self.home / "typing-started"
+        for stop in (signal.SIGTERM, signal.SIGHUP):
+            with self.subTest(stop=stop), subprocess.Popen(
+                [sys.executable, "-I", "-B", str(DOOR), "--home", str(self.home), "ask", "--job", JOB],
+                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            ) as sender:
+                try:
+                    deadline = time.monotonic() + 10
+                    while not started.exists():
+                        self.assertLess(time.monotonic(), deadline, "typing did not start")
+                        time.sleep(0.02)
+                    self.assertTrue(self.dot_lock.is_dir())
+                    sender.send_signal(stop)
+                    self.assertEqual(sender.wait(timeout=10), 128 + stop)
+                    self.assertFalse(self.dot_lock.exists())
+                finally:
+                    sender.stdin.close()
+                    if sender.poll() is None:
+                        sender.kill()
+                        sender.wait(timeout=10)
+                    started.unlink(missing_ok=True)
+                    if self.dot_lock.exists():
+                        self.dot_lock.rmdir()
+                    job.write_bytes(published)
+
+    def test_wait_surfaces_first_sign_in_notice_and_resumes_after_quiet_auth_polls(self):
+        self.door("publish", 0)
+        self.door("ask", 0)
+        state = self.home / "state" / JOB / "job.json"
+        before = state.read_bytes()
+        self.controls(reply_exit=7, reply_error=SIGN_IN_NOTICE)
+        self.assertEqual(self.timed_door("wait", "--minutes", "1"), (SIGN_IN_NOTICE, []))
+
+        self.controls(reply_exit=7, reply_error="untrusted helper output")
+
+        def recover(count):
+            if count == 10:
+                self.controls()
+
+        self.assertEqual(self.timed_door("wait", "--minutes", "12", on_sleep=recover),
+                         ("Dot answered: run answer", [60] * 10))
+        self.assertEqual(state.read_bytes(), before)
+
+    def test_sign_in_notice_on_uncertain_ask_is_visible_without_another_send(self):
+        self.door("publish", 0)
+        self.controls(ask=6, unseen_notice=SIGN_IN_NOTICE)
+        output = self.door("ask", 1)
+        self.assertEqual(output.count(SIGN_IN_NOTICE), 1)
+        self.assertIn("may have gone", output)
+        self.assertIn("may have gone", self.door("ask", 2))
+        sends = [args for tool, args, _, _ in self.calls() if tool == "slack" and args[2] == "deliver"]
+        self.assertEqual(len(sends), 1)
+
+    def test_answer_keeps_uncertain_ask_when_slack_needs_sign_in(self):
+        self.door("publish", 0)
+        self.controls(ask=6)
+        self.door("ask", 1)
+        state = self.home / "state" / JOB / "job.json"
+        before = state.read_bytes()
+        self.controls(reply_exit=7, reply_error=SIGN_IN_NOTICE)
+        self.assertIn(SIGN_IN_NOTICE, self.door("answer", 1))
+        self.assertEqual(state.read_bytes(), before)
+        self.assertIn("may have gone", self.door("ask", 2))
+        self.controls()
+        self.door("answer", 0)
 
     def test_wait_for_reply_is_read_only(self):
         self.assertIn("nothing to wait for", self.door("wait", 2))
@@ -1500,6 +1928,64 @@ sys.exit(popcorn_door.main())
         self.door("stop", 0)
         self.assertNotIn(" alive", self.door("status", 0, job=None))
 
+    def test_remote_only_config_is_boolean_and_excludes_standby(self):
+        for value in (0, 1, "true", None):
+            with self.subTest(value=value):
+                self.config_file.write_text(json.dumps(self.config | {"remote_only": value}))
+                with self.assertRaisesRegex(popcorn_door.Refused, "remote_only must be a boolean"):
+                    popcorn_door.configuration(self.home)
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.config_file.write_text(json.dumps(
+                    self.config | {"remote_only": enabled, "gate_after": 0}))
+                if enabled:
+                    with self.assertRaisesRegex(popcorn_door.Refused, "remote_only.*gate_after"):
+                        popcorn_door.configuration(self.home)
+                else:
+                    self.assertEqual(popcorn_door.configuration(self.home)["gate_after"], 0)
+
+    def test_remote_only_go_and_resume_launch_signed_observer(self):
+        signers = self.home / "fixture-signers"
+        signers.write_text("synthetic signer fixture")
+        self.config.update(remote_only=True, signers=str(signers))
+        self.config_file.write_text(json.dumps(self.config))
+        self.resume_fixture()
+        self.release("keeper")
+        (self.home / "release-keeper").unlink()
+        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+        self.assertEqual(out, f"RESUMED {JOB}")
+
+        keepers = [args for tool, args, _, _ in self.calls() if tool == "keeper" and "--send" in args]
+        alarms = [args for tool, args, _, _ in self.calls() if tool == "line_guard" and args[0] == "check"]
+        self.assertEqual(len(keepers), 2)
+        self.assertEqual(len(alarms), 2)
+        for args in keepers:
+            self.assertNotIn("--run-gate", args)
+            self.assertNotIn("--gate-after", args)
+        for args in alarms:
+            self.assertEqual(args[args.index("--signers") + 1], str(signers))
+        messages = [message for tool, _, message, _ in self.calls()
+                    if tool == "slack" and (message or "").startswith("GO ")]
+        self.assertEqual(len(messages), 1)
+
+        verdicts = self.clone / "factory/verdicts"
+        verdicts.mkdir()
+        commit = self.tip()
+        (verdicts / f"{TASK}.json").write_text(json.dumps(
+            {"task": TASK, "verdict": "PASSED", "commit": commit,
+             "judged_at": "2026-01-01T00:00:00+00:00"}))
+        self.push("remote task verdict")
+        waiting = self.door("result", 0).splitlines()
+        self.assertIn(f"{TASK} PASSED", waiting)
+        self.assertIn("ASSEMBLY waiting stale", waiting)
+        self.assertNotIn("DONE", waiting)
+
+        (verdicts / "_assembly.json").write_text(json.dumps(
+            {"status": "PASSED", "inputs": {TASK: commit}, "commit": self.tip()}))
+        self.push("remote assembly verdict")
+        self.assertIn("ASSEMBLY PASSED current", self.door("result", 0).splitlines())
+        self.assertEqual(self.door("wait", 0), "NEEDS REVIEW: run result")
+
     def test_go_fails_if_a_worker_exits_at_start(self):
         self.ready()
         self.controls(person=[0, 3])
@@ -1526,7 +2012,9 @@ sys.exit(popcorn_door.main())
             self.assertFalse(popcorn_door.sidecar(process, "exit").exists())
 
     def test_resume_after_boot_keeps_one_go_and_reaches_done(self):
-        path = self.resume_fixture(go=[0])
+        self.config["project"] = "Maple Studio"
+        self.config_file.write_text(json.dumps(self.config))
+        path = self.resume_fixture(go=[0], reply_words=f"KEEPER Maple Studio, {JOB} ready")
         old = json.loads(path.read_text())["runs"][0]
         state = path.parent / "1-keeper-state"
         state.mkdir(exist_ok=True)
@@ -1541,14 +2029,19 @@ sys.exit(popcorn_door.main())
         ledger.append(dict(rule="OFF_PLAN", at=past - 60, until=past - 30,
                            status="ARRIVED", arrived_at=past))
         (state / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in ledger))
-        sysctl = self.home / "sysctl"
-        sysctl.write_text("#!/bin/sh\nprintf '%s\\n' new-boot\n")
-        sysctl.chmod(0o700)
         before = sorted(self.calls())
         self.crash_workers(list(old["programs"].values()))
-        self.controls(probe_keeper=str(REF), check_since=True, person=[None, 0], line_guard=[None, 0])
-        with patch.dict(os.environ, {"PATH": f"{self.home}:{os.environ['PATH']}"}):
-            self.assertEqual(self.door("resume", 0, job=None), f"RESUMED {JOB}")
+        self.controls(probe_keeper=str(REF), boot_id="new-boot", check_since=True,
+                      person=[None, 0], line_guard=[None, 0])
+        self.enterContext(patch.object(popcorn_door, "boot_id", return_value="new-boot"))
+        self.addCleanup(self.timed_door, "stop", job=None)
+        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+        self.assertEqual(out, f"RESUMED {JOB}")
+        keeper_calls = [args for tool, args, _, _ in self.calls()
+                        if tool == "keeper" and "--send" in args]
+        self.assertEqual(len(keeper_calls), 2)
+        for args in keeper_calls:
+            self.assertEqual(args[args.index("--project") + 1], "Maple Studio")
         runs = json.loads(path.read_text())["runs"]
         self.assertEqual(runs[0], old | {"stopped": True})
         self.assertEqual((runs[1]["go"], runs[1]["resumed_from"]), ("sent", 1))
@@ -1574,10 +2067,12 @@ sys.exit(popcorn_door.main())
                          [call for call in before if call[0] == "slack"])
         self.assertEqual((self.home / "presses").read_text(), "go\n")
         self.pass_gate()
-        self.door("review", 0)
+        self.timed_door("review", on_sleep=lambda _: time.sleep(0.02))
         self.finish_review()
-        self.assertEqual(self.door("result", 0).splitlines()[-1], "DONE")
-        self.assertEqual(self.door("resume", 0, job=None), "Nothing to resume")
+        result, _ = self.timed_door("result", elapsed=time.monotonic)
+        self.assertEqual(result.splitlines()[-1], "DONE")
+        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+        self.assertEqual(out, "Nothing to resume")
 
     def test_resume_concurrent_and_repeated_restarts_only_owned_workers_once(self):
         path = self.resume_fixture()

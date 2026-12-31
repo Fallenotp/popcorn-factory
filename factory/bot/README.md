@@ -6,17 +6,20 @@ Coordinates retries, integration checks, and optional review passes around `fact
 
 - **Core gate (`factory/gate.py`):** Deterministic checks and Git branch assembly. Works standalone.
 - **Controls (`kit/popcorn_door.py`):** The bot's one command. It checks and publishes a plan, asks Dot, starts the build, shows status, runs the review, and stops. Run it with `--help` for the steps.
-- **Guard (`kit/popcorn_guard.py`):** Limits the bot to that command and to writing plans.
+- **Guard (`kit/popcorn_guard.py`):** Limits the bot to that command and to writing plans. The shared guard lives in `tools/bot_guard.py`.
 - **UI driver (`cua-driver`):** Experimental. The bot types into the Slack app with it. See [`EXPERIMENTAL.md`](EXPERIMENTAL.md).
 - **Other folders:** `kit/limits/` holds time and retry limits, `kit/board/` reads jobs for a status card, `template/` holds the bot's instructions, `video/` films a finished page, and `in/` and `slack/` link to scripts the tests use.
 
 ## Local / external prerequisites
 
-Before enabling the bot loop, supply three items outside this repo:
+Before enabling the bot loop, supply two items outside this repo:
 
 1. **Review command:** A CLI invocation for your second-vendor check (`grokctl` in the settings). It must take the same options.
-2. **Guard policy:** Your allow/deny rules for bot actions, as `in/bot_guard.py`. The guard tests fail in a fresh clone until it is there.
-3. **Config file:** Workspace and repo paths, as `popcorn.json`. `kit/popcorn_door.py` names every key in `KEYS`. Keep secrets out of Git.
+2. **Config file:** Workspace and repo paths, as `popcorn.json`. `kit/popcorn_door.py` names every key in `KEYS`. Keep secrets out of Git.
+
+## Choose one sender
+
+Use the Door in `kit/` for the server. Set `remote_only` to `true` to let the remote tester judge the work. Leave out `gate_after` in that mode. To accept signed assembly results on the line, also set `line_only_assembly` to `true` and supply `signers`.
 
 ## Test it
 

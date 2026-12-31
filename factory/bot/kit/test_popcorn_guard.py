@@ -1,14 +1,17 @@
+import importlib.util
 import json
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 GUARD = HERE / "popcorn_guard.py"
-HOOK_PYTHON = "/opt/homebrew/bin/python3.11"
+HOOK_PYTHON = sys.executable
 
 
 class GuardTest(unittest.TestCase):
@@ -23,8 +26,8 @@ class GuardTest(unittest.TestCase):
         kit.mkdir()
         self.guard = kit / GUARD.name
         shutil.copyfile(GUARD, self.guard)
-        reference = HERE.parent / "in" / "bot_guard.py"
-        (kit / "kit.json").write_text(json.dumps({"bot_guard": str(reference)}))
+        self.reference = HERE.parent / "in" / "bot_guard.py"
+        (kit / "kit.json").write_text(json.dumps({"bot_guard": str(self.reference)}))
 
     def call(self, payload, mode="pre", script=None):
         return subprocess.run([HOOK_PYTHON, "-I", "-B", str(script or self.guard),
@@ -53,6 +56,8 @@ class GuardTest(unittest.TestCase):
         command = shlex.join([HOOK_PYTHON, str(self.guard.with_name("popcorn_door.py")),
                               "--home", str(self.home), "status"])
         self.rule(0, "Bash", command=command)
+        self.rule(2, "Bash", command=command.replace(shlex.quote(HOOK_PYTHON), "/other/python", 1))
+        self.rule(2, "Bash", command=command.replace(shlex.quote(str(self.home)), "/other/home", 1))
         for tail in ("; true", " && true", " --home /tmp", " --ho /tmp", " `id`", " \"$(id)\""):
             self.rule(2, "Bash", command=command + tail)
         self.rule(2, "Bash", command="git status")
@@ -96,3 +101,13 @@ class GuardTest(unittest.TestCase):
         test = self.call("", "selftest")
         self.assertEqual(test.returncode, 0, test.stdout + test.stderr)
         self.assertIn("self-test passed", test.stdout)
+
+    def test_stop_uses_local_rules_when_mac_checks_are_absent(self):
+        spec = importlib.util.spec_from_file_location("bot_guard", self.reference)
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        checks = [(str(self.home / "absent.py"), "OWNER_WAIT")]
+        with patch.object(guard, "ASK_CHECKS", checks):
+            self.assertIsNotNone(guard.asks_owner(self.home, "Waiting on you."))
+            self.assertIsNone(guard.asks_owner(self.home, "Checked the plan."))
+        self.assertFalse((self.home / "failures.jsonl").exists())

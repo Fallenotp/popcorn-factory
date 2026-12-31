@@ -24,7 +24,7 @@ Invariants (each has a test in test_keeper.py):
  10. A report is logged before it is remembered as made, so a crash repeats it rather than loses it.
 
 Start it BEFORE the start message goes to Dot, so stray branches already there are not blamed on the job.
-usage: keeper.py --repo GATE_CHECKOUT --state DIR [--settings FILE] [--line factory/popcorn-line] [--send] [--run-gate GATE_PY] [--loop SECONDS]
+usage: keeper.py --repo GATE_CHECKOUT --state DIR [--settings FILE] [--line factory/popcorn-line] [--project NAME --job JOB] [--send] [--run-gate GATE_PY [--gate-after SECONDS]] [--loop SECONDS]
        keeper.py --wait-for-person --state DIR
 """
 import argparse
@@ -37,13 +37,14 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import ExitStack, suppress
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 
 if sys.flags.isolated:  # -I leaves the script's own folder off the import path
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-from popcorn_settings import SETTINGS_ENV, load_settings
+from popcorn_settings import SETTINGS_ENV, dot_lock, load_settings, new_reply_code
 
 COOLDOWN = 20 * 60        # one attempt per rule per this many seconds
 MAX_PER_HOUR = 4          # hard cap on attempts, all rules together
@@ -61,13 +62,15 @@ MAX_FACT_AGE = 30         # seconds since the fetch finished
 NEEDS_WAIT = 10 * 60      # ...or this long if it needs another task (25 of 28 real ones were in by 7.3 minutes)
 MAX_ROW_WAIT = 240        # a task row's own "ready_wait_minutes", 1 to this, replaces either
 UNCLEAR_WAIT = 20 * 60    # a send nobody could see is looked for this long, then reported once
-BUSY, UNSEEN = 3, 6       # slack_window.py exit codes (no import: the keeper is run with -I)
+BUSY, UNSEEN, SIGN_IN = 3, 6, 7   # slack_window.py exit codes
+SIGN_IN_NOTICE = "Slack needs you to sign in again."
 BOX_BUSY = "the Slack box holds words the keeper did not type: nothing sent, waiting"
 BOX_UNREAD_WAIT = 20 * 60  # looks at a busy box that fail for this long are reported once
 BOX_UNREAD = "the Slack box could not be read for 20 minutes: nothing sent, still looking"
 MARKER = "Popcorn factory line"  # in every sentence and in the start message: how the sender knows Dot's conversation
 ID = re.compile(r"[a-z0-9_-]{1,40}")       # task ids: the only thing ever filled into a sentence
 SHA = re.compile(r"[0-9a-f]{40}")
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 
 MESSAGES = {
     "OFF_PLAN": "On the Popcorn factory line a branch was pushed that is not a task in factory/tasks.json, and the gate refused it. Stop that work now. Do only the tasks in factory/tasks.json, on branches named dot/<task id>. Do not add tasks.",
@@ -215,6 +218,12 @@ def flag(entry, what):
     entry["needs_a_person"] = [*entry.get("needs_a_person", []), what]
 
 
+def flag_sign_in(entry, output):
+    entry["slack_exit"] = SIGN_IN
+    if output.strip() == SIGN_IN_NOTICE:
+        flag(entry, SIGN_IN_NOTICE)
+
+
 def gate_alarm(facts, now):
     """Task ids whose pushed tip the gate has not judged in time. Never a Dot message."""
     return sorted(i for i, s in facts["status"].items() if s["kind"] == "unjudged" and now - s["since"] > GATE_WAIT)
@@ -223,6 +232,11 @@ def gate_alarm(facts, now):
 # ---- refreshing origin and reading facts ------------------------------------------------------
 
 def boot_id():
+    if sys.platform == "linux":
+        with suppress(OSError, UnicodeError):
+            if boot := BOOT_ID_PATH.read_text(encoding="ascii").strip():
+                return boot
+        raise BadFacts("the start-up id could not be read")
     try:
         run = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True, timeout=20)
     except subprocess.TimeoutExpired:
@@ -251,10 +265,12 @@ def _verdict(raw, where, name):
         raise BadFacts(f"{where}: {type(exc).__name__}") from None
     if not ok:
         raise BadFacts(f"{where}: not a verdict the gate writes")
-    return {"verdict": v["verdict"], "commit": v["commit"], "judged_at": at.timestamp()}
+    refused = v.get("refused_after_pass")
+    return {"verdict": v["verdict"], "commit": v["commit"], "judged_at": at.timestamp(),
+            "refused_after_pass": refused if isinstance(refused, list) else []}
 
 
-def read_facts(repo, line, memory, now=None):
+def read_facts(repo, line, memory, now=None, *, gate_after=None):
     """now=None (the live path): the moment is taken after the last read, so a slow read cannot shorten a wait."""
     try:
         git(repo, "fetch", "--prune", "origin")
@@ -283,12 +299,20 @@ def read_facts(repo, line, memory, now=None):
             bad_waits.append(task["id"])  # the default applies; never a reason to stop
 
     verdicts = {}
+    assembly_inputs = None
     for row in git(repo, "ls-tree", "-z", commit, "factory/verdicts/").split("\0"):
         meta, _, path = row.partition("\t")
         name = path[len("factory/verdicts/"):]
         if meta.split()[1:2] != ["blob"] or not name.endswith(".json") or not judged_name(name[:-5]):
             continue  # only <name>.json files count; nothing else can stand in for one
         raw = git(repo, "show", f"{commit}:{path}")  # a read that fails stops the pass, whoever's file it is
+        if gate_after is not None and name == "_assembly.json":
+            try:
+                assembly = json.loads(raw)
+            except ValueError:
+                assembly = None
+            if isinstance(assembly, dict):
+                assembly_inputs = assembly.get("inputs")
         try:
             verdicts[name[:-5]] = _verdict(raw, path, name[:-5])
         except BadFacts:
@@ -311,7 +335,7 @@ def read_facts(repo, line, memory, now=None):
     for name in seen.keys() - tips.keys():
         del seen[name]
     for name, tip in tips.items():
-        if seen.get(name, [None])[0] != tip:
+        if seen.get(name, [None])[0] != tip or (gate_after is not None and seen[name][1] > now):
             seen[name] = [tip, now]
 
     judged = memory.setdefault("judged", {})  # id -> [commit, verdict, the time WE first saw that verdict]
@@ -335,9 +359,30 @@ def read_facts(repo, line, memory, now=None):
     strays = sorted(f"{name}:{tip}" for name, tip in tips.items()  # never put in a message: a key to count by
                     if name not in ids and f"{name}:{tip}" not in memory.get("old_strays", [])
                     and verdicts.get(name, {}).get("verdict") in ("REFUSED", "PARKED") and verdicts[name]["commit"] == tip)
-    return {"tasks": tasks, "status": status, "strays": strays, "fetched_at": fetched_at, "first_seen": first_seen,
-            "last_push": memory["last_change"], "now": now, "bad_waits": bad_waits,
-            "started_at": memory.setdefault("started_at", now)}
+    facts = {"tasks": tasks, "status": status, "strays": strays, "fetched_at": fetched_at, "first_seen": first_seen,
+             "last_push": memory["last_change"], "now": now, "bad_waits": bad_waits,
+             "started_at": memory.setdefault("started_at", now)}
+    if gate_after is not None:
+        pending = []
+        for ident in ids:
+            verdict = verdicts.get(ident, {})
+            tip = tips.get(ident)
+            if (tip and verdict.get("verdict") != "PARKED" and verdict.get("commit") != tip
+                    and tip not in verdict.get("refused_after_pass", [])):
+                pending.append(ident)
+        due = sorted(ident for ident in pending if now - seen[ident][1] >= gate_after)
+        inputs = {ident: verdicts[ident]["commit"] for ident in ids if status[ident]["kind"] == "passed"}
+        assembly_pending = bool(inputs) and len(inputs) == len(ids) and inputs != assembly_inputs
+        if inputs and len(inputs) == len(ids):
+            previous, since = memory.get("gate_assembly", [None, now])
+            since = min(since, now) if previous == inputs else now
+            memory["gate_assembly"] = [inputs, since]
+            if assembly_pending and not due and now - since >= 3 * gate_after:
+                due = "whole build"
+        else:
+            memory.pop("gate_assembly", None)
+        facts.update(gate_pending=bool(pending) or assembly_pending, gate_due=due)
+    return facts
 
 
 # ---- the state folder: ledger first --------------------------------------------------------------
@@ -369,13 +414,13 @@ DOT_LOCK = None  # set from the private settings before the first pass
 
 def send_to_dot(text, state):
     """Hold Dot's lock for one sender attempt."""
-    try:
-        DOT_LOCK.mkdir()
-    except FileExistsError:
-        return {"result": "Dot is locked by another job"}
-    except OSError as exc:  # the sender never started, so this is not a maybe-sent message
-        return {"result": "window send not started: " + _error(exc)}
-    try:
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(dot_lock(DOT_LOCK))
+        except OSError as exc:
+            return {"result": "window send not started: " + _error(exc)}
+        if fd is None:
+            return {"result": "Dot is locked by another job"}
         msg = state / OUTGOING  # only rewritten by the next send, which never happens while a reply is awaited
         try:
             msg.write_text(text + "\n")
@@ -384,16 +429,21 @@ def send_to_dot(text, state):
         try:
             run = subprocess.run([sys.executable, str(Path(__file__).with_name("slack_window.py")),
                                   "deliver", str(msg), MARKER],
-                                 capture_output=True, text=True, timeout=DELIVER_TIMEOUT)
+                                 capture_output=True, text=True, timeout=DELIVER_TIMEOUT, pass_fds=(fd,))
         except subprocess.TimeoutExpired:
             return {"result": "window send failed: TIMEOUT", "unclear": True}
         output = run.stdout.strip()
         result = {"result": "window send failed", "dot_exit": run.returncode}
         if run.returncode == BUSY:
             return {"result": BOX_BUSY, "busy": True}
+        if run.returncode == SIGN_IN:
+            return {"result": "Slack is paused for sign-in", "slack_exit": SIGN_IN,
+                    "sign_in_notice": SIGN_IN_NOTICE if output == SIGN_IN_NOTICE else ""}
         if run.returncode != 0:
             if run.returncode == UNSEEN or run.returncode < 0:  # pressed, or killed somewhere near the press
                 result.update(result="send unclear", unclear=True)
+                if run.returncode == UNSEEN and run.stderr.strip() == SIGN_IN_NOTICE:
+                    result["sign_in_notice"] = SIGN_IN_NOTICE
                 try:
                     result["sent_at"] = format(Decimal(str(float(json.loads(output)["unseen_at"]))), "f")
                 except (ValueError, KeyError, TypeError):
@@ -410,18 +460,18 @@ def send_to_dot(text, state):
         except (ValueError, KeyError, TypeError, OverflowError):
             pass
         return {**result, "result": "invalid press report", "unclear": True, "dot_output": output[:300]}
-    finally:
-        DOT_LOCK.rmdir()
 
 
-def look_at_box():
-    """A read-only look, used only while a busy spell is open: "empty", "busy", or "unread" (no answer)."""
+def look_at_box(entry):
+    """Check the box during a busy spell and forward a sign-in notice."""
     try:
         run = subprocess.run([sys.executable, str(Path(__file__).with_name("slack_window.py")), "box"],
                              capture_output=True, text=True, timeout=READ_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError):
         return "unread"
-    return {0: "empty", BUSY: "busy"}.get(run.returncode, "unread")
+    if run.returncode == SIGN_IN:
+        flag_sign_in(entry, run.stdout)
+    return {0: "empty", BUSY: "busy", SIGN_IN: "sign-in"}.get(run.returncode, "unread")
 
 
 def forget_box(memory):
@@ -429,7 +479,7 @@ def forget_box(memory):
     return bool([memory.pop(k) for k in ("box_busy", "box_unread_since", "box_unread_reported") if k in memory])
 
 
-def settle_unclear(ledger, ledger_file, facts, now, entry, state):
+def settle_unclear(ledger, ledger_file, facts, now, entry, state, project=None):
     """A send nobody could see: unless progress settles it, look again (reading only), then say so once."""
     for i, attempt in enumerate(ledger):
         if (not attempt.get("unclear") or attempt.get("reported") or attempt.get("pending")
@@ -440,7 +490,9 @@ def settle_unclear(ledger, ledger_file, facts, now, entry, state):
             # Said before it is marked as said: a crash can repeat this line, never lose it.
             _log(state, {**entry, "needs_a_person": [*entry.get("needs_a_person", []), "SEND UNCLEAR"]})
         elif i == len(ledger) - 1 and "sent_at" in attempt:  # outgoing.txt still holds this message
-            looked = check_reply(attempt, now, entry, state)
+            looked = check_reply(attempt, now, entry, state, project)
+            if entry.get("slack_exit") == SIGN_IN:
+                return
             if looked["status"] != "ARRIVED":
                 continue
             updated = {**looked, "unclear": False}
@@ -451,19 +503,29 @@ def settle_unclear(ledger, ledger_file, facts, now, entry, state):
         ledger[i] = updated
 
 
-def check_reply(attempt, now, entry, state):
+def check_reply(attempt, now, entry, state, project=None):
     """Poll once. The monotonic deadline controls waiting, Slack timestamps control proof."""
     after = attempt["sent_at"]
     expired = now - attempt["until"] >= REPLY_WAIT
+    code = attempt.get("code")
+    if project and not code:
+        return {**attempt, "status": "NOT ARRIVED", "pending": False} if expired else attempt
+    code_args = ["--code", code] if code else []
     try:
         run = subprocess.run([sys.executable, str(Path(__file__).with_name("slack_window.py")),
                               "last-reply", "--after", after,
-                              "--message", str(state / OUTGOING)], capture_output=True, text=True, timeout=READ_TIMEOUT)
+                              "--message", str(state / OUTGOING), *code_args],
+                             capture_output=True, text=True, timeout=READ_TIMEOUT)
+        if run.returncode == SIGN_IN:
+            flag_sign_in(entry, run.stdout)
+            return attempt
         if run.returncode != 0:
             entry["slack_exit"] = run.returncode
         else:
             reply = json.loads(run.stdout)
-            if reply != {"reply": None}:
+            if not isinstance(reply, dict):
+                raise ValueError("invalid Slack reply")
+            if reply.get("reply", True) is not None:
                 ts, text = reply["ts"], reply["text"]
                 if not isinstance(text, str) or not isinstance(ts, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", ts):
                     raise ValueError("invalid Slack reply")
@@ -483,7 +545,13 @@ def check_reply(attempt, now, entry, state):
 
 # ---- one pass -----------------------------------------------------------------------------------
 
+def run_gate(args):
+    subprocess.run([sys.executable, "-I", args.run_gate, "poll", "--repo", args.repo, "--line", args.line],
+                   capture_output=True, timeout=900)
+
+
 def _tick(args, state, send):
+    project = getattr(args, "project", None)
     with open(state / "keeper.lock", "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -500,13 +568,22 @@ def _tick(args, state, send):
         try:
             memory = json.loads(memory_file.read_text()) if memory_file.exists() else {}
             first_pass = "started_at" not in memory
-            if args.run_gate:
-                subprocess.run([sys.executable, "-I", args.run_gate, "poll", "--repo", args.repo, "--line", args.line],
-                               capture_output=True, timeout=900)
+            gate_after = getattr(args, "gate_after", None)
+            if args.run_gate and gate_after is None:
+                run_gate(args)
             boot = boot_id()
             if memory.setdefault("boot", boot) != boot:
-                raise BadFacts("the Mac was restarted since this run began: start a new run in a new state folder")
-            facts = read_facts(args.repo, args.line, memory, None)
+                raise BadFacts("the computer was restarted since this run began: start a new run in a new state folder")
+            if gate_after is None:
+                facts = read_facts(args.repo, args.line, memory, None)
+            else:
+                facts = read_facts(args.repo, args.line, memory, gate_after=gate_after)
+                if facts["gate_due"]:
+                    save_json(memory_file, memory)
+                    entry["took_over"] = facts["gate_due"]
+                    run_gate(args)
+                    facts = read_facts(args.repo, args.line, memory, gate_after=gate_after)
+                entry["_gate_pending"] = facts["gate_pending"]
             now = facts["now"]
         except FetchFailed as exc:
             memory["failed_fetches"] = memory.get("failed_fetches", 0) + 1
@@ -539,7 +616,7 @@ def _tick(args, state, send):
             memory["bad_waits"] = memory.get("bad_waits", []) + bad
             save_json(memory_file, memory)
         if first_pass or complete:
-            if complete or "sender_stopped" in entry:
+            if complete or "sender_stopped" in entry or "took_over" in entry:
                 _log(state, entry)
             return entry
         ledger = read_attempts(ledger_file)
@@ -549,7 +626,7 @@ def _tick(args, state, send):
                     attempt["status"] = "SIMULATED"
         entry.update(gate_late=gate_alarm(facts, now), needs_a_person=needs_a_person(facts, now, ledger))
         if args.send and not watch and ledger and ledger[-1].get("pending"):
-            updated = check_reply(ledger[-1], now, entry, state)
+            updated = check_reply(ledger[-1], now, entry, state, project)
             if updated != ledger[-1]:
                 append_ledger(ledger_file, updated)
                 ledger[-1] = updated
@@ -558,7 +635,10 @@ def _tick(args, state, send):
                 _log(state, entry)
                 return entry
         if args.send and not watch:
-            settle_unclear(ledger, ledger_file, facts, now, entry, state)
+            settle_unclear(ledger, ledger_file, facts, now, entry, state, project)
+            if entry.get("slack_exit") == SIGN_IN:
+                _log(state, entry)
+                return entry
         last_arrived = next((e["arrived_at"] for e in reversed(ledger) if e.get("status") == "ARRIVED"), None)
         choice = decide(facts, now, ledger, last_arrived, ledger[-1] if ledger else None)
         if choice and choice[1] is None:
@@ -574,7 +654,10 @@ def _tick(args, state, send):
         if not owed and forget_box(memory):
             save_json(memory_file, memory)  # the job moved: a later busy spell is a new one
         if choice and args.send and not watch and memory.get("box_busy"):
-            seen = look_at_box()
+            seen = look_at_box(entry)
+            if seen == "sign-in":
+                _log(state, entry)
+                return entry
             if seen == "empty":
                 forget_box(memory)
             else:
@@ -592,6 +675,13 @@ def _tick(args, state, send):
                 _log(state, entry)
                 return entry
             rule, text = choice
+            code = None
+            if project:
+                if rule == "REFUSED_IDLE":
+                    text = text.replace("on factory/popcorn-line,", f"on {args.line},")
+                code = new_reply_code({attempt["code"] for attempt in ledger if "code" in attempt})
+                text += (f" Project {project}, branch {args.line}. Job {args.job}."
+                         f" Put the code {code} in your answer.")
             entry.update(rule=rule, text=text)
             if not live:
                 entry["result"] = "dry run, not sent"
@@ -602,6 +692,8 @@ def _tick(args, state, send):
             else:
                 attempt = {"rule": rule, "at": now, "status": "UNKNOWN",
                            "strays": facts["strays"], "unclear": True}  # until the sender says otherwise
+                if code:
+                    attempt["code"] = code
                 append_ledger(ledger_file, attempt)
                 if time.monotonic() - facts["fetched_at"] > MAX_FACT_AGE:  # the write itself was slow
                     append_ledger(ledger_file, {**attempt, "status": "VOID", "unclear": False})  # Slack not touched
@@ -612,6 +704,14 @@ def _tick(args, state, send):
                     result = send(text, state)
                 except Exception as exc:
                     result = {"result": "sender error: " + _error(exc), "unclear": True}
+                if result.get("slack_exit") == SIGN_IN:
+                    append_ledger(ledger_file, {**attempt, "status": "VOID", "unclear": False})
+                    entry["result"] = result["result"]
+                    flag_sign_in(entry, result["sign_in_notice"])
+                    _log(state, entry)
+                    return entry
+                if notice := result.pop("sign_in_notice", ""):
+                    flag_sign_in(entry, notice)
                 unclear = result.get("unclear", False)
                 pending = "sent_at" in result and not unclear
                 attempt.update(until=time.monotonic(), pending=pending, unclear=unclear)
@@ -634,10 +734,12 @@ def _tick(args, state, send):
                         _log(state, entry)  # reported before the flag that says it was
                         memory["box_busy"] = True
                         save_json(memory_file, memory)
+                    elif "took_over" in entry:
+                        _log(state, entry)
                     return entry
         entry["quiet"] = not choice and not owed and not (ledger and ledger[-1].get("pending"))
         if (choice or entry["gate_late"] or entry["needs_a_person"] or "sender_stopped" in entry
-                or "out_of_messages" in entry or "arrival" in entry or args.loop == 0):
+                or "out_of_messages" in entry or "arrival" in entry or "took_over" in entry or args.loop == 0):
             _log(state, entry)
         return entry
 
@@ -651,6 +753,8 @@ def read_attempts(path):
 
 
 def _log(state, entry):
+    if "_gate_pending" in entry:
+        entry = {key: value for key, value in entry.items() if key != "_gate_pending"}
     with open(state / "keeper-log.jsonl", "a") as log:
         log.write(json.dumps(entry) + "\n")
     print(json.dumps(entry), flush=True)
@@ -700,10 +804,16 @@ def read_person_log(data):
             continue
         progress = {key: entry[key] for key in ("passed", "refused", "tasks") if key in entry}
         if any(key in counts and counts[key] != value for key, value in progress.items()):
+            sign_in = calls.get(SIGN_IN_NOTICE)
             calls.clear()
+            if sign_in is not None:
+                calls[SIGN_IN_NOTICE] = sign_in
         counts.update(progress)
         if entry.get("arrival") == "ARRIVED":
             calls.pop("SEND UNCLEAR", None)
+            calls.pop(SIGN_IN_NOTICE, None)
+        if entry.get("result") == "awaiting Slack reply":
+            calls.pop(SIGN_IN_NOTICE, None)
         for label in person_calls(entry):
             calls.setdefault(label, entry["at"])
         latest = entry
@@ -764,11 +874,23 @@ def main():
     ap.add_argument("--settings", metavar="FILE", nargs="?", const="", help=f"private settings file (or {SETTINGS_ENV})")
     ap.add_argument("--wait-for-person", action="store_true", help="watch the keeper log without touching state")
     ap.add_argument("--line", default="factory/popcorn-line")
+    ap.add_argument("--project", metavar="NAME", help="project name to include in reminders")
+    ap.add_argument("--job", metavar="JOB", help="job name to include in project reminders")
     ap.add_argument("--send", action="store_true")
     ap.add_argument("--watch", action="store_true", help="log what would be said, as if said; never touches Dot")
     ap.add_argument("--run-gate")
+    ap.add_argument("--gate-after", type=int, metavar="SECONDS", help="wait for the other gate before taking over")
     ap.add_argument("--loop", type=int, default=0, help="seconds between passes; 0 = one pass")
     args = ap.parse_args()
+    if args.project is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ./_-]{0,59}", args.project):
+        ap.error("--project must be a plain project name of 1 to 60 characters")
+    if args.project is not None and not re.fullmatch(r"[a-z]+(?:-[a-z]+){1,5}", args.job or ""):
+        ap.error("--project requires --job with two to six lower-case words joined by hyphens")
+    if args.gate_after is not None:
+        if args.gate_after < 0:
+            ap.error("--gate-after must be a whole number of seconds (0 or more)")
+        if not args.run_gate:
+            ap.error("--gate-after requires --run-gate")
     state = Path(args.state)
     if args.wait_for_person:
         return wait_for_person(state)
@@ -787,7 +909,8 @@ def main():
     done_since = None
     while True:
         entry = tick(args, state)
-        if entry.get("tasks") and (entry["passed"] == entry["tasks"] or "halted" in entry):
+        if (entry.get("tasks") and not entry.get("_gate_pending")
+                and (entry["passed"] == entry["tasks"] or "halted" in entry)):
             if done_since is None:
                 done_since = time.monotonic()
         else:

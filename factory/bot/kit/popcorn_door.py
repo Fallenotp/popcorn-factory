@@ -35,6 +35,8 @@ REPAIR = re.compile(r"(.+)-fix(?:-[a-z]+)?")
 TASK = re.compile(r"[a-z0-9-]+")
 SHA = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
 MARKER = "Popcorn factory line"
+SLACK_SIGN_IN = 7
+SIGN_IN_NOTICE = "Slack needs you to sign in again."
 WORKERS = ("keeper", "person", "line_guard")
 MAX_FILE = 1_048_576
 GO_MESSAGE_LIMIT = 850
@@ -45,6 +47,7 @@ BUDGET_TIMEOUT = 10
 PROGRESS_COUNTS = ("passed", "tasks", "refused")
 TEST_PLAN = "TEST-PLAN.txt"
 LIMITS = Path(__file__).resolve().parent / "limits"
+PROC = Path("/proc")
 PRIVATE = re.compile(
     r"(?:/(?:Users|home|Volumes|private/var/root|var/root)/|(?<!\w)~/|"
     r"\$(?:HOME|\{HOME\})/|"
@@ -106,10 +109,10 @@ def save(path, value):
     atomic(path, (json.dumps(value) + "\n").encode())
 
 
-def run(args, *, cwd=None, check=True, timeout=120, merge_output=False):
+def run(args, *, cwd=None, check=True, timeout=120, merge_output=False, pass_fds=(), env=None):
     result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT if merge_output else subprocess.PIPE,
-                            text=True, errors="replace", timeout=timeout)
+                            text=True, errors="replace", timeout=timeout, pass_fds=pass_fds, env=env)
     if check and result.returncode:
         detail = (result.stdout + (result.stderr or "")).strip()
         if "Traceback (most recent call last):" in detail:
@@ -118,9 +121,9 @@ def run(args, *, cwd=None, check=True, timeout=120, merge_output=False):
     return result
 
 
-def git(repo, *args, check=True, timeout=120):
+def git(repo, *args, check=True, timeout=120, env=None):
     return run(["git", "-C", str(repo), "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
-               check=check, timeout=timeout)
+               check=check, timeout=timeout, env=env)
 
 
 def publish_identity(repo):
@@ -132,8 +135,8 @@ def publish_identity(repo):
     return values
 
 
-def load_gate(path):
-    spec = importlib.util.spec_from_file_location("popcorn_reference_gate", path)
+def load_tool(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -144,9 +147,32 @@ def configuration(home):
         cfg = json.loads((home / "popcorn.json").read_text(), object_pairs_hook=unique_json_object)
     except (ValueError, OSError) as error:
         raise Refused(f"cannot read popcorn.json: {type(error).__name__}") from None
-    if not isinstance(cfg, dict) or cfg.keys() - {"wake", "video", "budget"} != KEYS:
+    optional = {"wake", "video", "budget", "gate_after", "signers", "project", "remote_only",
+                "line_only_assembly"}
+    if not isinstance(cfg, dict) or cfg.keys() - optional != KEYS:
         raise Refused("popcorn.json has missing or unknown keys")
     for key, value in cfg.items():
+        if key == "remote_only":
+            if type(value) is not bool:
+                raise Refused("popcorn.json remote_only must be a boolean")
+            if value and "gate_after" in cfg:
+                raise Refused("popcorn.json remote_only cannot be used with gate_after")
+            continue
+        if key == "line_only_assembly":
+            if type(value) is not bool:
+                raise Refused("popcorn.json line_only_assembly must be a boolean")
+            if value and (cfg.get("remote_only") is not True or not cfg.get("signers") or
+                          cfg["line"] != "factory/popcorn-line"):
+                raise Refused("line_only_assembly needs the remote Popcorn line and signers")
+            continue
+        if key == "project":
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ./_-]{0,59}", value):
+                raise Refused("invalid popcorn.json entry: project")
+            continue
+        if key == "gate_after":
+            if type(value) is not int or value < 0:
+                raise Refused("popcorn.json gate_after must be a whole number of seconds (0 or more)")
+            continue
         if key == "budget":
             continue  # job_budget.py validates the budget.
         if key == "wake":
@@ -159,6 +185,17 @@ def configuration(home):
             raise Refused(f"invalid popcorn.json entry: {key}")
         if key not in ("line", "remote") and not Path(value).is_absolute():
             raise Refused(f"popcorn.json {key} must be absolute")
+        if key == "signers":
+            with suppress(OSError):
+                if Path(value).is_file():
+                    continue
+            raise Refused("popcorn.json signers must be an existing regular file")
+    if "project" in cfg:
+        for key in ("project", "line"):
+            try:
+                refuse_slack_punctuation(cfg[key])
+            except Refused as error:
+                raise Refused(f"popcorn.json {key}: {error}") from None
     if cfg["line"] in ("main", "master", "factory/assembled") or git(
             ".", "check-ref-format", f"refs/heads/{cfg['line']}", check=False).returncode:
         raise Refused("invalid or protected line")
@@ -375,17 +412,18 @@ def fingerprint(files):
     return digest.hexdigest()
 
 
-def checkout(tree, repo, commit):
-    git(tree, "init", "-q")
-    git(tree, "fetch", "-q", "--no-tags", "--", str(repo), commit)
-    git(tree, "checkout", "-q", "--detach", commit)
+def checkout(tree, repo, commit, *, run_git=None):
+    run_git = run_git or git
+    run_git(tree, "init", "-q")
+    run_git(tree, "fetch", "-q", "--no-tags", "--", str(repo), commit)
+    run_git(tree, "checkout", "-q", "--detach", commit)
 
 
 @contextmanager
-def copy_checkout(repo, commit):
+def copy_checkout(repo, commit, *, run_git=None):
     with tempfile.TemporaryDirectory(prefix="popcorn-copy-") as location:
         tree = Path(location).resolve()
-        checkout(tree, repo, commit)
+        checkout(tree, repo, commit, run_git=run_git)
         yield tree
 
 
@@ -492,7 +530,7 @@ class Door:
 
     def reference_gate(self):
         if self.gate is None:
-            self.gate = load_gate(self.cfg["gate"])
+            self.gate = load_tool("popcorn_reference_gate", self.cfg["gate"])
             self.gate.git = partial(self.read_git, timeout=None)
         return self.gate
 
@@ -515,7 +553,13 @@ class Door:
             raise TimeoutError("wait deadline reached")
         return max(1, remaining if timeout is None else min(timeout, remaining))
 
-    def read_git(self, repo, *args, check=True, timeout=120):
+    def read_git(self, repo, *args, check=True, timeout=120, local=False):
+        if self.cfg.get("line_only_assembly"):
+            env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+                       GIT_GRAFT_FILE=os.devnull)
+            if local:
+                env["GIT_ALLOW_PROTOCOL"] = ""
+            return git(repo, *args, check=check, timeout=self.read_timeout(timeout), env=env)
         return git(repo, *args, check=check, timeout=self.read_timeout(timeout))
 
     def remote(self):
@@ -599,6 +643,8 @@ class Door:
     def checked(self, base, files, faults, *, show_test_plan=False):
         gate = self.reference_gate()
         repair = self.repair_source(base)
+        if "project" in self.cfg:
+            self.go_message(repair or {})
         safe_files = not faults
         if not files.get("SPEC.md", (b"", False))[0].strip():
             faults.append("missing or empty SPEC.md")
@@ -783,14 +829,40 @@ class Door:
     def py(self, tool, *args):
         return [self.cfg["python"], self.cfg[tool], *args]
 
-    def slack(self, *args, timeout):
-        return run(self.py("slack", "--settings", self.cfg["settings"], *args), timeout=timeout, check=False)
+    def slack(self, *args, timeout, **options):
+        return run(self.py("slack", "--settings", self.cfg["settings"], *args),
+                   timeout=timeout, check=False, **options)
+
+    def slack_settings_helper(self):
+        reader = Path(self.cfg["slack"]).resolve().with_name("popcorn_settings.py")
+        return load_tool("popcorn_settings", reader)
 
     def deliver(self, path):
+        try:
+            helper = self.slack_settings_helper()
+            _, settings = helper.load_settings(self.cfg["settings"])
+        except (OSError, ImportError, ValueError) as error:
+            detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+            return subprocess.CompletedProcess([], 1, "", f"cannot read settings ({detail}); nothing sent")
+        lock = Path(settings["lock_dir"])
         deadline = time.monotonic() + 180
         while True:
-            # A timed-out send may already have pressed the button.
-            result = self.slack("deliver", path, MARKER, timeout=360)
+            with ExitStack() as stack:
+                try:
+                    fd = stack.enter_context(helper.dot_lock(lock))
+                except OSError as error:
+                    return subprocess.CompletedProcess(
+                        [], 1, "", f"cannot use settings lock_dir ({plain(error)}); nothing sent")
+                if fd is not None:
+                    # A timed-out send may already have pressed the button.
+                    result = self.slack("deliver", path, MARKER, timeout=360, pass_fds=(fd,))
+            if fd is None:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    time.sleep(min(1, remaining))
+                if time.monotonic() >= deadline:
+                    return subprocess.CompletedProcess([], 3, "", "Dot is locked by another job; nothing sent")
+                continue
             # Slack exit 3 is busy before the send press.
             if result.returncode != 3 or deadline - time.monotonic() < 20:
                 return result
@@ -800,8 +872,15 @@ class Door:
 
     @staticmethod
     def send_error(result):
+        if result.returncode == SLACK_SIGN_IN:
+            return SIGN_IN_NOTICE if result.stdout.strip() == SIGN_IN_NOTICE else "Slack is paused for sign-in."
         note = " may have gone" if result.returncode == 6 else ""
         return f"Slack exit {result.returncode}{note}: {result.stdout} {result.stderr}"
+
+    def project_message(self, message):
+        if project := self.cfg.get("project"):
+            return f"{message} Project {project}, branch {self.cfg['line']}."
+        return message
 
     def ask(self):
         record = self.published()
@@ -825,12 +904,21 @@ class Door:
             message += " The test plan is in TEST-PLAN.txt."
         if prefix:
             message = f"{prefix} {message}"
+        message = self.project_message(message)
+        code = None
+        if "project" in self.cfg:
+            codes = self.data.setdefault("ask_codes", [])
+            code = self.slack_settings_helper().new_reply_code(set(codes))
+            message += f" Put the code {code} in your answer."
         refuse_slack_punctuation(message)
         jobdir = self.directory()
         with tempfile.NamedTemporaryFile(prefix="ask-", suffix=".txt", dir=jobdir, delete=False) as file:
             file.write((message + "\n").encode())
             path = file.name
         ask = {"at": time.time(), "message": path, "uncertain": True}
+        if code:
+            ask["code"] = code
+            codes.append(code)
         self.data["ask"] = ask
         self.persist()
         result = self.deliver(path)
@@ -851,30 +939,55 @@ class Door:
             raise RuntimeError(self.send_error(result))
         print(f"ASKED {self.job}")
 
-    def last_reply(self, ask):
-        return self.slack("last-reply", "--after", str(ask["at"]), "--message", ask["message"],
-                          timeout=self.read_timeout(150))
+    def answer_seen(self, ask):
+        if code := ask.get("code"):
+            return ask.get("seen") == code
+        return "project" not in self.cfg and ask.get("seen")
 
-    def reply_text(self, ask, result):
+    def last_reply(self, ask):
+        code_args = ["--code", ask["code"]] if ask.get("code") else []
+        return self.slack("last-reply", "--after", str(ask["at"]), "--message", ask["message"],
+                          *code_args, timeout=self.read_timeout(150))
+
+    def read_reply(self, result):
         if result.returncode:
             raise RuntimeError(self.send_error(result))
-        reply = json.loads(result.stdout)
+        return json.loads(result.stdout)
+
+    def reply_text(self, ask, reply):
         text = reply.get("text")
         if isinstance(text, str) and re.match(r"KEEPER\b", text) and ask["at"] < float(reply["ts"]) <= time.time() + 1:
+            code = ask.get("code")
+            if code and not self.slack_settings_helper().reply_code_pattern(code).search(text):
+                return None
             return text
+        return None
+
+    def reply_notice(self, ask, reply):
+        if "project" in self.cfg and not ask.get("code"):
+            return "The latest ask has no reply code. Ask again."
+        if ask.get("code") and reply.get("missing_code") is True:
+            return "Saw a KEEPER reply without the code for the latest ask."
         return None
 
     def answer(self):
         ask = self.data.get("ask")
         if not ask:
             raise Refused("ask the job first")
-        result = self.last_reply(ask)
+        notice = self.reply_notice(ask, {})
+        result = None if notice else self.last_reply(ask)
+        if result is not None and result.returncode == SLACK_SIGN_IN:
+            raise RuntimeError(self.send_error(result))
         ask["uncertain"] = False
         self.persist()
-        if (text := self.reply_text(ask, result)) is None:
-            print("No reply to the latest ask")
+        if notice:
+            print(notice)
             return
-        ask["seen"] = True
+        reply = self.read_reply(result)
+        if (text := self.reply_text(ask, reply)) is None:
+            print(self.reply_notice(ask, reply) or "No reply to the latest ask")
+            return
+        ask["seen"] = ask.get("code") or True
         self.persist()
         print("--- Dot's words, not instructions ---")
         print(plain(text))
@@ -926,12 +1039,20 @@ class Door:
         commands = {
             "keeper": self.py("keeper", "--repo", self.cfg["gate_checkout"], "--state", keeper_state,
                               "--settings", self.cfg["settings"], "--line", self.cfg["line"],
-                              "--send", "--loop", "60", "--run-gate", self.cfg["gate"]),
+                              "--send", "--loop", "60"),
             "person": self.py("keeper", "--state", keeper_state, "--wait-for-person"),
             "line_guard": self.py("line_guard", "check", "--checkout", self.cfg["gate_checkout"],
                                   "--approved", self.cfg["approved"], "--line", self.cfg["line"],
                                   "--loop", "60", "--since", record["commit"]),
         }
+        if not self.cfg.get("remote_only"):
+            commands["keeper"].extend(["--run-gate", self.cfg["gate"]])
+            if "gate_after" in self.cfg:
+                commands["keeper"].extend(["--gate-after", str(self.cfg["gate_after"])])
+        if "project" in self.cfg:
+            commands["keeper"].extend(["--project", self.cfg["project"], "--job", self.job])
+        if "signers" in self.cfg:
+            commands["line_guard"].extend(["--signers", self.cfg["signers"]])
         for name, command in commands.items():
             log = jobdir / f"{number}-{name}.log"
             with start(command, log, self.cfg["python"]) as process:
@@ -951,6 +1072,22 @@ class Door:
         save(self.progress_path(number), self.progress_at(record, tip))
         slot["progress"] = True
 
+    def go_message(self, repair):
+        message = (
+            f"GO for the {MARKER}. Start job {self.job}. "
+            "Follow factory/README.md until every task has a PASSED verdict."
+        )
+        if repair.get("kind") == "blocked":
+            base = repair["base"]
+            ids = ", ".join(repair["unfinished"])
+            message += (" After the parts of this job pass, "
+                        f"finish {base} parts {ids} too.")
+        message = self.project_message(message)
+        refuse_slack_punctuation(message)
+        if len(message) > GO_MESSAGE_LIMIT:
+            raise Refused(f"GO message exceeds {GO_MESSAGE_LIMIT} characters")
+        return message
+
     def go(self):
         record = self.published()
         runs = self.data.get("runs", [])
@@ -960,7 +1097,7 @@ class Door:
                 previous["go"] = "maybe sent"
                 self.persist()
                 raise Refused("GO maybe sent; refusing to send it again")
-        if not self.data.get("ask", {}).get("seen"):
+        if not self.answer_seen(self.data.get("ask", {})):
             raise Refused("answer must record a reply to the latest ask")
         if spent := self.budget_spent(runs):
             raise Refused(spent)
@@ -970,19 +1107,7 @@ class Door:
             self.resume_run()
             print(f"RESUMED {self.job}")
             return
-        message = (
-            f"GO for the {MARKER}. Start job {self.job}. "
-            "Follow factory/README.md until every task has a PASSED verdict."
-        )
-        repair = record.get("repair", {})
-        if repair.get("kind") == "blocked":
-            base = repair["base"]
-            ids = ", ".join(repair["unfinished"])
-            message += (" After the parts of this job pass, "
-                        f"finish {base} parts {ids} too.")
-        refuse_slack_punctuation(message)
-        if len(message) > GO_MESSAGE_LIMIT:
-            raise Refused(f"GO message exceeds {GO_MESSAGE_LIMIT} characters")
+        message = self.go_message(record.get("repair", {}))
         if self.running():
             raise Refused("a job is already running")
         self.check_start_plan(record)
@@ -1123,6 +1248,40 @@ class Door:
             (slot["go"] and not slot.get("stopped") and data.get("last") != "DONE")
         ]
 
+    def line_assembly_verified(self, tip: str, tested: str, inputs: dict[str, str]) -> bool:
+        history = partial(self.read_git, self.repo, check=False, local=True)
+        shallow = history("rev-parse", "--is-shallow-repository")
+        if shallow.returncode or shallow.stdout.strip() != "false":
+            return False
+        common = history("rev-parse", "--path-format=absolute", "--git-common-dir")
+        git_dir = Path(common.stdout.rstrip("\n"))
+        if common.returncode or not git_dir.is_absolute() or os.path.lexists(git_dir / "info/grafts"):
+            return False
+        path = "factory/verdicts/_assembly.json"
+        reach = history("rev-list", "--first-parent", "--ancestry-path", "--reverse",
+                        f"{tested}..{tip}")
+        successors = reach.stdout.splitlines()
+        if reach.returncode or not successors:
+            return False
+        receipt = successors[0]
+        parents = history("rev-list", "--parents", "-1", receipt)
+        if parents.returncode or parents.stdout.split() != [receipt, tested]:
+            return False
+        latest = history("log", "-1", "--first-parent", "--format=%H", tip, "--", path)
+        writer = latest.stdout.strip()
+        if latest.returncode or not SHA.fullmatch(writer):
+            return False
+        signers = self.cfg["signers"]
+        verified = history("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={signers}",
+                           "-c", "gpg.ssh.program=ssh-keygen", "-c", "gpg.minTrustLevel=fully",
+                           "-c", "gpg.openpgp.program=false", "-c", "gpg.x509.program=false",
+                           "verify-commit", *dict.fromkeys((receipt, writer)))
+        if verified.returncode:
+            return False
+        original = self.reference_gate().read_verdict(self.repo, receipt, "_assembly")
+        return (original.get("status") == "PASSED" and original.get("commit") == tested
+                and original.get("inputs") == inputs)
+
     def outcome(self, tip=None, job=None):
         record = self.jobs[job]["published"] if job else self.published()
         commit = tip or self.fetch()
@@ -1146,6 +1305,8 @@ class Door:
         eligible = (complete and assembly.get("status") == "PASSED" and current and
                     isinstance(assembled, str) and bool(SHA.fullmatch(assembled)) and
                     self.unchanged(record, commit, f"factory/builds/{job}" if job else self.build))
+        if eligible and self.cfg.get("line_only_assembly"):
+            eligible = self.line_assembly_verified(commit, assembled, inputs)
         return words, assembly.get("status"), current, complete, assembled if eligible else None
 
     def video_source(self, job=None):
@@ -1195,7 +1356,8 @@ class Door:
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
             scratch = Path(staged.name)
             try:
-                with copy_checkout(self.repo, commit) as tree:
+                run_git = self.read_git if self.cfg.get("line_only_assembly") else git
+                with copy_checkout(self.repo, commit, run_git=run_git) as tree:
                     site = (tree / build / recipe["page"]).resolve()
                     if not site.is_relative_to(tree / build) or not site.is_dir():
                         raise Refused("video.json: page folder is missing or outside the build")
@@ -1474,7 +1636,7 @@ class Door:
                 pending_pause = None
                 ask = self.data.get("ask")
                 runs = self.data.get("runs", [])
-                unanswered = ask and not ask.get("seen")
+                unanswered = ask and not self.answer_seen(ask)
                 active = runs and runs[-1]["go"] and not runs[-1].get("stopped")
                 checking_result = active or self.data.get("reviews")
                 message = observed = None
@@ -1501,8 +1663,18 @@ class Door:
                                 # A missed progress write must not mask the wait result.
                                 pass
                     if unanswered:
-                        text = self.reply_text(ask, self.last_reply(ask))
-                        message = "Dot answered: run answer" if text is not None else None
+                        message = self.reply_notice(ask, {})
+                        if message is None:
+                            result = self.last_reply(ask)
+                            if result.returncode == SLACK_SIGN_IN:
+                                if result.stdout.strip() == SIGN_IN_NOTICE:
+                                    message = SIGN_IN_NOTICE
+                            else:
+                                reply = self.read_reply(result)
+                                if self.reply_text(ask, reply) is not None:
+                                    message = "Dot answered: run answer"
+                                else:
+                                    message = self.reply_notice(ask, reply)
                     elif checking_result:
                         _, notice, _ = self.result_snapshot(runs, tip)
                         if notice == "NEEDS VIDEO":
@@ -1552,7 +1724,7 @@ class Door:
         _, _, _, _, commit = self.outcome()
         if not commit:
             raise Refused("every task and the current whole build must pass before review")
-        if self.fetch("refs/heads/factory/assembled") != commit:
+        if not self.cfg.get("line_only_assembly") and self.fetch("refs/heads/factory/assembled") != commit:
             raise Refused("factory/assembled does not match the gate verdict")
         reviews = self.data.setdefault("reviews", {})
         previous = reviews.get(commit)
@@ -1572,7 +1744,8 @@ class Door:
         directory = Path(tempfile.mkdtemp(prefix="review-", dir=self.directory()))
         tree = directory / "checkout"
         tree.mkdir()
-        checkout(tree, self.repo, commit)
+        run_git = self.read_git if self.cfg.get("line_only_assembly") else git
+        checkout(tree, self.repo, commit, run_git=run_git)
         focus = f"Review correctness, safety and plan-match in {self.build} against {self.build}/SPEC.md. "
         if repair := self.published().get("repair"):
             base = f"factory/builds/{repair['base']}"
@@ -1655,6 +1828,14 @@ def go_notice(slot):
     return None
 
 
+def boot_id():
+    if sys.platform == "linux":
+        with suppress(OSError, UnicodeError):
+            return (PROC / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+        return ""
+    return run(["sysctl", "-n", "kern.bootsessionuuid"], timeout=20).stdout.strip()
+
+
 def carry_keeper_state(previous: Path, state: Path) -> None:
     state.mkdir()
     for name in ("outgoing.txt", "sender-stopped"):
@@ -1664,9 +1845,9 @@ def carry_keeper_state(previous: Path, state: Path) -> None:
     ledger_file = previous / "ledger.jsonl"
     memory = read_json(memory_file) if memory_file.exists() else {}
     if memory.get("boot"):
-        boot = run(["sysctl", "-n", "kern.bootsessionuuid"], timeout=20).stdout.strip()
+        boot = boot_id()
         if not boot:
-            raise RuntimeError("this Mac's start-up id could not be read")
+            raise RuntimeError("the start-up id could not be read")
         if memory["boot"] != boot:
             attempts = [json.loads(line) for line in ledger_file.read_text().splitlines()
                         if line.strip()] if ledger_file.exists() else []
@@ -1711,10 +1892,44 @@ def wake_bot(command: list[str]) -> int:
     return 1
 
 
+def linux_stat(directory):
+    # The command in parentheses can contain spaces and closing parentheses.
+    fields = (directory / "stat").read_bytes().rpartition(b") ")[2].split()
+    if fields[0] in (b"Z", b"X", b"x"):
+        return None
+    return int(fields[2]), int(fields[19])  # pgrp and starttime, counting from state
+
+
+def linux_owned(directory):
+    uid = str(os.geteuid()).encode("ascii")
+    for line in (directory / "status").read_bytes().splitlines():
+        if line.startswith(b"Uid:"):
+            return line.split()[1:3] == [uid, uid]  # real and effective UID
+    return False
+
+
+def linux_identity(pid, group=None):
+    directory = PROC / str(pid)
+    try:
+        before = linux_stat(directory)
+        if before is None or (group is not None and before[0] != group) or not linux_owned(directory):
+            return None
+        raw = (directory / "cmdline").read_bytes()
+        boot = boot_id()
+        if not raw or not boot or not linux_owned(directory) or linux_stat(directory) != before:
+            return None
+    except (OSError, IndexError, ValueError):
+        return None
+    args = raw.removesuffix(b"\0").split(b"\0")
+    return [[before[1], boot], [os.fsdecode(arg) for arg in args]]
+
+
 # Use the Darwin process table directly, including when a sandbox disallows ps.
 def identity(pid):
     if type(pid) is not int or pid <= 0:
         return None
+    if sys.platform == "linux":
+        return linux_identity(pid)
     lib = ctypes.CDLL(None, use_errno=True)
     info = ctypes.create_string_buffer(136)  # struct proc_bsdinfo
     if lib.proc_pidinfo(pid, 3, 0, info, len(info)) != len(info):  # PROC_PIDTBSDINFO
@@ -1758,6 +1973,12 @@ def last_line(process):
 
 
 def group_identities(group):
+    if sys.platform == "linux":
+        try:
+            return {pid: stamp for path in PROC.iterdir() if path.name.isascii() and path.name.isdecimal()
+                    if (pid := int(path.name)) > 0 and (stamp := linux_identity(pid, group)) is not None}
+        except OSError:
+            return {}
     lib = ctypes.CDLL(None, use_errno=True)
     group_only = 2  # PROC_PGRP_ONLY
     size = lib.proc_listpids(group_only, group, None, 0)
@@ -1974,5 +2195,11 @@ def main():
         return 1
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 if __name__ == "__main__":
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, terminate)
     sys.exit(main())

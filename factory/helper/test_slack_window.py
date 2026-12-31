@@ -445,9 +445,11 @@ class LastReplyTest(Base):
         self.file = Path(tmp.name) / "out.txt"
         self.file.write_text(NUDGE + "\n")
 
-    def ask(self, slack, after=SENT + 0.4):
-        code, out = self.run_main(slack, "last-reply", "--after", str(after), "--message", str(self.file))
-        return code, json.loads(out) if code == 0 else None
+    def ask(self, slack, after=SENT + 0.4, code=None):
+        code_args = ["--code", code] if code is not None else []
+        status, out = self.run_main(slack, "last-reply", "--after", str(after),
+                                    "--message", str(self.file), *code_args)
+        return status, json.loads(out) if status == 0 else None
 
     def newest(self, slack, **kwargs):
         code, out = self.ask(slack, **kwargs)
@@ -520,6 +522,23 @@ class LastReplyTest(Base):
         s.opens = {0: parent(text="some other words")}  # the thread cannot be read
         self.assertEqual(self.newest(s)["text"], "KEEPER here")
         self.assertEqual(s.clicks, [])
+
+    def test_reply_code_must_be_whole_and_may_touch_punctuation(self):
+        wrong = ["KEEPER xK7M4QX", "KEEPER K7M4QX2", "KEEPER éK7M4QX",
+                 "KEEPER another code H3QP7R", "KEEPER ready\nK7M4QX"]
+        for ending in ("K7M4QX.", "K7M4QX,", "k7m4qx", "[K7M4QX]"):
+            with self.subTest(ending=ending):
+                right = f"KEEPER ready {ending}"
+                replies = [msg(DOT, today(f"1:11:{i:02}"), body)
+                           for i, body in enumerate([right, *wrong])]
+                replies.extend([msg(ME, today("1:12:00"), "KEEPER K7M4QX"),
+                                msg(DOT, today("1:13:00"), "Ready K7M4QX")])
+                self.assertEqual(self.newest(Slack([parent(thread=replies)]), code="K7M4QX")["text"],
+                                 right)
+                main = [parent(replies=0), msg(ME, today("1:10:00"), "later ask")]
+                self.assertEqual(self.newest(Slack([*main, *replies]), code="K7M4QX")["text"], right)
+                self.assertEqual(self.newest(Slack([*main, *replies[1:]]), code="K7M4QX"),
+                                 {"reply": None, "missing_code": True})
 
     def test_an_unreadable_thread_is_never_no_reply(self):
         s = Slack([parent()])

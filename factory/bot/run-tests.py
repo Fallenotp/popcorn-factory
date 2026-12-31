@@ -1,5 +1,8 @@
 """Run every kit test in eight parts at once. Usage: python3.11 -B run-tests.py"""
-import subprocess, sys, time, unittest
+import subprocess
+import sys
+import time
+import unittest
 from pathlib import Path
 kit = Path(__file__).resolve().parent / "kit"
 sys.path.insert(0, str(kit))

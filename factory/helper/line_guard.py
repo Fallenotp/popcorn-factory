@@ -57,11 +57,28 @@ def plain(text: str) -> str:
     return "".join(char for char in text if char.isprintable())
 
 
-def check(checkout: Path, path: Path, since: str, line: str) -> list[str] | None:
+def check(checkout: Path, path: Path, since: str, line: str,
+          signers: Path | None = None) -> list[str] | None:
     since, = full_ids([since])
     with path.open(encoding="ascii") as file:
         fcntl.flock(file, fcntl.LOCK_SH)
         _, approved = approvals(file)
+
+    verify_args = ()
+    if signers is not None:
+        if not signers.is_file():
+            raise ValueError("--signers must name a regular file")
+        if not signers.read_bytes().strip():
+            raise ValueError("--signers file is empty")
+        verify_args = (
+            "-c", "gpg.format=ssh",
+            "-c", f"gpg.ssh.allowedSignersFile={signers.absolute()}",
+            "-c", "gpg.ssh.program=ssh-keygen",
+            "-c", "gpg.minTrustLevel=fully",
+            # Git selects the verifier from the signature, regardless of gpg.format.
+            "-c", "gpg.openpgp.program=false",
+            "-c", "gpg.x509.program=false",
+        )
 
     run = partial(git, checkout)
     ref = f"refs/remotes/origin/{line}"
@@ -108,7 +125,17 @@ def check(checkout: Path, path: Path, since: str, line: str) -> list[str] | None
             revisions = "\n".join([tip, f"^{old}", *(f"^{oid}" for oid in trusted)])
             commits = run("rev-list", "--reverse", "--topo-order", "--stdin",
                           input_text=revisions + "\n").stdout.split()
-            stray = [oid for oid in commits if oid not in approved]
+            verified: set[str] = set()
+            if verify_args:
+                for oid in commits:
+                    if run(*verify_args, "verify-commit", oid, allow_one=True).returncode:
+                        continue
+                    verified.add(oid)
+                    second = run("rev-parse", "--verify", "--quiet", f"{oid}^2",
+                                 allow_one=True)
+                    if second.returncode == 0:
+                        verified.update(run("rev-list", f"{oid}^1..{oid}^2").stdout.split())
+            stray = [oid for oid in commits if oid not in approved and oid not in verified]
         for oid in stray or ([tip] if rewrite else []):
             findings[oid] = findings.get(oid, False) or rewrite
         previous = tip
@@ -148,6 +175,7 @@ def main() -> int:
     checker.add_argument("--since", required=True)
     checker.add_argument("--line", default="factory/popcorn-line")
     checker.add_argument("--loop", type=float)
+    checker.add_argument("--signers", type=Path)
     args = parser.parse_args()
 
     try:
@@ -157,7 +185,7 @@ def main() -> int:
         if args.loop is not None and (not math.isfinite(args.loop) or args.loop <= 0):
             raise ValueError("--loop must be a positive finite number")
         while True:
-            alarms = check(args.checkout, args.approved, args.since, args.line)
+            alarms = check(args.checkout, args.approved, args.since, args.line, args.signers)
             if alarms is None:
                 if args.loop is None:
                     raise ValueError("tracking ref changed during check")

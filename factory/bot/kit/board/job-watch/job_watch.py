@@ -10,9 +10,6 @@ import time
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import judge
-import reader
-
 
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -20,6 +17,9 @@ class Parser(argparse.ArgumentParser):
 
 
 def main():
+    import judge
+    import reader
+
     parser = Parser(add_help=False, allow_abbrev=False)
     parser.add_argument("state")
     parser.add_argument("--now", type=float)
