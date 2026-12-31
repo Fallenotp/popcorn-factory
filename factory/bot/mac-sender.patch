@@ -1,0 +1,1091 @@
+--- a/factory/bot/kit/popcorn_door.py
++++ b/factory/bot/kit/popcorn_door.py
+@@ -30,13 +30,14 @@
+ sys.dont_write_bytecode = True
+ KEYS = set("clone remote line gate_checkout gate keeper line_guard slack settings approved grokctl jobctl python".split())
+ VERBS = "check publish ask answer go result review resume status stop video wait".split()
++HOLD_READS = {"status", "check", "answer", "result", "wait", "stop"}
++SENDER_CONTROL = "sender-control.json"
++WAKE_RECEIPT = "sender-wake.json"
+ JOB = re.compile(r"[a-z]+(?:-[a-z]+){1,5}")
+ REPAIR = re.compile(r"(.+)-fix(?:-[a-z]+)?")
+ TASK = re.compile(r"[a-z0-9-]+")
+ SHA = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+ MARKER = "Popcorn factory line"
+-SLACK_SIGN_IN = 7
+-SIGN_IN_NOTICE = "Slack needs you to sign in again."
+ WORKERS = ("keeper", "person", "line_guard")
+ MAX_FILE = 1_048_576
+ GO_MESSAGE_LIMIT = 850
+@@ -47,7 +48,6 @@
+ PROGRESS_COUNTS = ("passed", "tasks", "refused")
+ TEST_PLAN = "TEST-PLAN.txt"
+ LIMITS = Path(__file__).resolve().parent / "limits"
+-PROC = Path("/proc")
+ PRIVATE = re.compile(
+     r"(?:/(?:Users|home|Volumes|private/var/root|var/root)/|(?<!\w)~/|"
+     r"\$(?:HOME|\{HOME\})/|"
+@@ -109,10 +109,10 @@
+     atomic(path, (json.dumps(value) + "\n").encode())
+
+
+-def run(args, *, cwd=None, check=True, timeout=120, merge_output=False, pass_fds=(), env=None):
++def run(args, *, cwd=None, check=True, timeout=120, merge_output=False, pass_fds=()):
+     result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT if merge_output else subprocess.PIPE,
+-                            text=True, errors="replace", timeout=timeout, pass_fds=pass_fds, env=env)
++                            text=True, errors="replace", timeout=timeout, pass_fds=pass_fds)
+     if check and result.returncode:
+         detail = (result.stdout + (result.stderr or "")).strip()
+         if "Traceback (most recent call last):" in detail:
+@@ -121,9 +121,9 @@
+     return result
+
+
+-def git(repo, *args, check=True, timeout=120, env=None):
++def git(repo, *args, check=True, timeout=120):
+     return run(["git", "-C", str(repo), "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
+-               check=check, timeout=timeout, env=env)
++               check=check, timeout=timeout)
+
+
+ def publish_identity(repo):
+@@ -147,24 +147,10 @@
+         cfg = json.loads((home / "popcorn.json").read_text(), object_pairs_hook=unique_json_object)
+     except (ValueError, OSError) as error:
+         raise Refused(f"cannot read popcorn.json: {type(error).__name__}") from None
+-    optional = {"wake", "video", "budget", "gate_after", "signers", "project", "remote_only",
+-                "line_only_assembly"}
++    optional = {"wake", "video", "budget", "gate_after", "signers", "project", "sender_generation"}
+     if not isinstance(cfg, dict) or cfg.keys() - optional != KEYS:
+         raise Refused("popcorn.json has missing or unknown keys")
+     for key, value in cfg.items():
+-        if key == "remote_only":
+-            if type(value) is not bool:
+-                raise Refused("popcorn.json remote_only must be a boolean")
+-            if value and "gate_after" in cfg:
+-                raise Refused("popcorn.json remote_only cannot be used with gate_after")
+-            continue
+-        if key == "line_only_assembly":
+-            if type(value) is not bool:
+-                raise Refused("popcorn.json line_only_assembly must be a boolean")
+-            if value and (cfg.get("remote_only") is not True or not cfg.get("signers") or
+-                          cfg["line"] != "factory/popcorn-line"):
+-                raise Refused("line_only_assembly needs the remote Popcorn line and signers")
+-            continue
+         if key == "project":
+             if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ./_-]{0,59}", value):
+                 raise Refused("invalid popcorn.json entry: project")
+@@ -173,6 +159,8 @@
+             if type(value) is not int or value < 0:
+                 raise Refused("popcorn.json gate_after must be a whole number of seconds (0 or more)")
+             continue
++        if key == "sender_generation":
++            continue  # Validate with the paired state, leaving safe Door verbs available.
+         if key == "budget":
+             continue  # job_budget.py validates the budget.
+         if key == "wake":
+@@ -412,18 +400,17 @@
+     return digest.hexdigest()
+
+
+-def checkout(tree, repo, commit, *, run_git=None):
+-    run_git = run_git or git
+-    run_git(tree, "init", "-q")
+-    run_git(tree, "fetch", "-q", "--no-tags", "--", str(repo), commit)
+-    run_git(tree, "checkout", "-q", "--detach", commit)
++def checkout(tree, repo, commit):
++    git(tree, "init", "-q")
++    git(tree, "fetch", "-q", "--no-tags", "--", str(repo), commit)
++    git(tree, "checkout", "-q", "--detach", commit)
+
+
+ @contextmanager
+-def copy_checkout(repo, commit, *, run_git=None):
++def copy_checkout(repo, commit):
+     with tempfile.TemporaryDirectory(prefix="popcorn-copy-") as location:
+         tree = Path(location).resolve()
+-        checkout(tree, repo, commit, run_git=run_git)
++        checkout(tree, repo, commit)
+         yield tree
+
+
+@@ -434,6 +421,84 @@
+         flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+         fcntl.flock(lock, flags)
+         yield
++
++
++@contextmanager
++def sender_state_file(path):
++    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
++    with os.fdopen(fd, encoding="utf-8") as file:
++        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
++            raise ValueError("sender state is not a regular file")
++        yield file
++
++
++def sender_state_json(path):
++    with sender_state_file(path) as file:
++        data = file.read(1025)
++    if len(data) > 1024:
++        raise ValueError("sender state is too large")
++    return json.loads(data, object_pairs_hook=unique_json_object)
++
++
++def sender_control(state, cfg):
++    generation = cfg.get("sender_generation")
++    try:
++        saved = sender_state_json(state / SENDER_CONTROL)
++        if (type(generation) is int and generation > 0 and isinstance(saved, dict)
++                and set(saved) == {"generation", "mode"}
++                and type(saved["generation"]) is int and saved["generation"] == generation
++                and saved["mode"] in ("active", "held")):
++            return saved["mode"], generation
++    except FileNotFoundError:
++        if "sender_generation" not in cfg:
++            return "active", None  # Existing unmanaged homes.
++    except (OSError, ValueError, RecursionError):
++        pass
++    return "unconfirmed", None
++
++
++def wake_uncertain(state, *, required=False):
++    try:
++        return sender_state_json(state / WAKE_RECEIPT) != {"outcome": "settled"}
++    except FileNotFoundError:
++        return required
++    except (OSError, ValueError, RecursionError):
++        return True
++
++
++def keeper_uncertain(path):
++    try:
++        if path.parent.is_symlink():
++            return True
++        with sender_state_file(path) as file:
++            attempts = {}
++            for line in file:
++                if not line.strip():
++                    continue
++                row = json.loads(line, object_pairs_hook=unique_json_object)
++                if (not isinstance(row["rule"], str) or type(row["at"]) not in (int, float)
++                        or not math.isfinite(row["at"])
++                        or row["status"] not in ("ARRIVED", "NOT ARRIVED", "UNKNOWN", "BUSY", "VOID")):
++                    return True
++                attempts[row["rule"], row["at"]] = row
++        return any(row["status"] == "UNKNOWN" or row.get("pending") or row.get("unclear")
++                   for row in attempts.values())
++    except FileNotFoundError:
++        return False
++    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
++        return True
++
++
++@contextmanager
++def keeper_sender_lease(state, *, exclusive=False):
++    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
++    fd = os.open(state / "keeper-sender.lock", flags | (0 if exclusive else os.O_CREAT), 0o600)
++    with os.fdopen(fd, "w") as lock:
++        if not stat.S_ISREG(os.fstat(fd).st_mode):
++            raise Refused("keeper sender lease is not a regular file")
++        operation = fcntl.LOCK_EX | fcntl.LOCK_NB if exclusive else fcntl.LOCK_SH
++        fcntl.flock(lock, operation)
++        yield lock.fileno()
+
+
+ def read_budget_log(path: Path, *, progress: bool = False) -> list[tuple[float, dict[str, Any]]]:
+@@ -553,13 +618,7 @@
+             raise TimeoutError("wait deadline reached")
+         return max(1, remaining if timeout is None else min(timeout, remaining))
+
+-    def read_git(self, repo, *args, check=True, timeout=120, local=False):
+-        if self.cfg.get("line_only_assembly"):
+-            env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1",
+-                       GIT_GRAFT_FILE=os.devnull)
+-            if local:
+-                env["GIT_ALLOW_PROTOCOL"] = ""
+-            return git(repo, *args, check=check, timeout=self.read_timeout(timeout), env=env)
++    def read_git(self, repo, *args, check=True, timeout=120):
+         return git(repo, *args, check=check, timeout=self.read_timeout(timeout))
+
+     def remote(self):
+@@ -872,8 +931,6 @@
+
+     @staticmethod
+     def send_error(result):
+-        if result.returncode == SLACK_SIGN_IN:
+-            return SIGN_IN_NOTICE if result.stdout.strip() == SIGN_IN_NOTICE else "Slack is paused for sign-in."
+         note = " may have gone" if result.returncode == 6 else ""
+         return f"Slack exit {result.returncode}{note}: {result.stdout} {result.stderr}"
+
+@@ -976,8 +1033,6 @@
+             raise Refused("ask the job first")
+         notice = self.reply_notice(ask, {})
+         result = None if notice else self.last_reply(ask)
+-        if result is not None and result.returncode == SLACK_SIGN_IN:
+-            raise RuntimeError(self.send_error(result))
+         ask["uncertain"] = False
+         self.persist()
+         if notice:
+@@ -1039,23 +1094,22 @@
+         commands = {
+             "keeper": self.py("keeper", "--repo", self.cfg["gate_checkout"], "--state", keeper_state,
+                               "--settings", self.cfg["settings"], "--line", self.cfg["line"],
+-                              "--send", "--loop", "60"),
++                              "--send", "--loop", "60", "--run-gate", self.cfg["gate"]),
+             "person": self.py("keeper", "--state", keeper_state, "--wait-for-person"),
+             "line_guard": self.py("line_guard", "check", "--checkout", self.cfg["gate_checkout"],
+                                   "--approved", self.cfg["approved"], "--line", self.cfg["line"],
+                                   "--loop", "60", "--since", record["commit"]),
+         }
+-        if not self.cfg.get("remote_only"):
+-            commands["keeper"].extend(["--run-gate", self.cfg["gate"]])
+-            if "gate_after" in self.cfg:
+-                commands["keeper"].extend(["--gate-after", str(self.cfg["gate_after"])])
++        if "gate_after" in self.cfg:
++            commands["keeper"].extend(["--gate-after", str(self.cfg["gate_after"])])
+         if "project" in self.cfg:
+             commands["keeper"].extend(["--project", self.cfg["project"], "--job", self.job])
+         if "signers" in self.cfg:
+             commands["line_guard"].extend(["--signers", self.cfg["signers"]])
+         for name, command in commands.items():
+             log = jobdir / f"{number}-{name}.log"
+-            with start(command, log, self.cfg["python"]) as process:
++            lease = self.state if name == "keeper" and "sender_generation" in self.cfg else None
++            with start(command, log, self.cfg["python"], keeper_lease=lease) as process:
+                 slot["programs"][name] = process
+                 self.persist()
+         time.sleep(2)
+@@ -1248,40 +1302,6 @@
+             (slot["go"] and not slot.get("stopped") and data.get("last") != "DONE")
+         ]
+
+-    def line_assembly_verified(self, tip: str, tested: str, inputs: dict[str, str]) -> bool:
+-        history = partial(self.read_git, self.repo, check=False, local=True)
+-        shallow = history("rev-parse", "--is-shallow-repository")
+-        if shallow.returncode or shallow.stdout.strip() != "false":
+-            return False
+-        common = history("rev-parse", "--path-format=absolute", "--git-common-dir")
+-        git_dir = Path(common.stdout.rstrip("\n"))
+-        if common.returncode or not git_dir.is_absolute() or os.path.lexists(git_dir / "info/grafts"):
+-            return False
+-        path = "factory/verdicts/_assembly.json"
+-        reach = history("rev-list", "--first-parent", "--ancestry-path", "--reverse",
+-                        f"{tested}..{tip}")
+-        successors = reach.stdout.splitlines()
+-        if reach.returncode or not successors:
+-            return False
+-        receipt = successors[0]
+-        parents = history("rev-list", "--parents", "-1", receipt)
+-        if parents.returncode or parents.stdout.split() != [receipt, tested]:
+-            return False
+-        latest = history("log", "-1", "--first-parent", "--format=%H", tip, "--", path)
+-        writer = latest.stdout.strip()
+-        if latest.returncode or not SHA.fullmatch(writer):
+-            return False
+-        signers = self.cfg["signers"]
+-        verified = history("-c", "gpg.format=ssh", "-c", f"gpg.ssh.allowedSignersFile={signers}",
+-                           "-c", "gpg.ssh.program=ssh-keygen", "-c", "gpg.minTrustLevel=fully",
+-                           "-c", "gpg.openpgp.program=false", "-c", "gpg.x509.program=false",
+-                           "verify-commit", *dict.fromkeys((receipt, writer)))
+-        if verified.returncode:
+-            return False
+-        original = self.reference_gate().read_verdict(self.repo, receipt, "_assembly")
+-        return (original.get("status") == "PASSED" and original.get("commit") == tested
+-                and original.get("inputs") == inputs)
+-
+     def outcome(self, tip=None, job=None):
+         record = self.jobs[job]["published"] if job else self.published()
+         commit = tip or self.fetch()
+@@ -1305,8 +1325,6 @@
+         eligible = (complete and assembly.get("status") == "PASSED" and current and
+                     isinstance(assembled, str) and bool(SHA.fullmatch(assembled)) and
+                     self.unchanged(record, commit, f"factory/builds/{job}" if job else self.build))
+-        if eligible and self.cfg.get("line_only_assembly"):
+-            eligible = self.line_assembly_verified(commit, assembled, inputs)
+         return words, assembly.get("status"), current, complete, assembled if eligible else None
+
+     def video_source(self, job=None):
+@@ -1356,8 +1374,7 @@
+         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as staged:
+             scratch = Path(staged.name)
+             try:
+-                run_git = self.read_git if self.cfg.get("line_only_assembly") else git
+-                with copy_checkout(self.repo, commit, run_git=run_git) as tree:
++                with copy_checkout(self.repo, commit) as tree:
+                     site = (tree / build / recipe["page"]).resolve()
+                     if not site.is_relative_to(tree / build) or not site.is_dir():
+                         raise Refused("video.json: page folder is missing or outside the build")
+@@ -1665,16 +1682,11 @@
+                     if unanswered:
+                         message = self.reply_notice(ask, {})
+                         if message is None:
+-                            result = self.last_reply(ask)
+-                            if result.returncode == SLACK_SIGN_IN:
+-                                if result.stdout.strip() == SIGN_IN_NOTICE:
+-                                    message = SIGN_IN_NOTICE
++                            reply = self.read_reply(self.last_reply(ask))
++                            if self.reply_text(ask, reply) is not None:
++                                message = "Dot answered: run answer"
+                             else:
+-                                reply = self.read_reply(result)
+-                                if self.reply_text(ask, reply) is not None:
+-                                    message = "Dot answered: run answer"
+-                                else:
+-                                    message = self.reply_notice(ask, reply)
++                                message = self.reply_notice(ask, reply)
+                     elif checking_result:
+                         _, notice, _ = self.result_snapshot(runs, tip)
+                         if notice == "NEEDS VIDEO":
+@@ -1724,7 +1736,7 @@
+         _, _, _, _, commit = self.outcome()
+         if not commit:
+             raise Refused("every task and the current whole build must pass before review")
+-        if not self.cfg.get("line_only_assembly") and self.fetch("refs/heads/factory/assembled") != commit:
++        if self.fetch("refs/heads/factory/assembled") != commit:
+             raise Refused("factory/assembled does not match the gate verdict")
+         reviews = self.data.setdefault("reviews", {})
+         previous = reviews.get(commit)
+@@ -1744,8 +1756,7 @@
+         directory = Path(tempfile.mkdtemp(prefix="review-", dir=self.directory()))
+         tree = directory / "checkout"
+         tree.mkdir()
+-        run_git = self.read_git if self.cfg.get("line_only_assembly") else git
+-        checkout(tree, self.repo, commit, run_git=run_git)
++        checkout(tree, self.repo, commit)
+         focus = f"Review correctness, safety and plan-match in {self.build} against {self.build}/SPEC.md. "
+         if repair := self.published().get("repair"):
+             base = f"factory/builds/{repair['base']}"
+@@ -1768,9 +1779,53 @@
+             self.persist()
+         print(f"REVIEW started {commit}")
+
++    def hold_blocker(self, running):
++        if running:
++            return "a job or worker is still live"
++        if wake_uncertain(self.state, required=True):
++            return "sender wake has not been reconciled"
++        try:
++            with keeper_sender_lease(self.state, exclusive=True):
++                pass
++        except FileNotFoundError:
++            pass  # A managed keeper creates the lease before launching the sender.
++        except (OSError, Refused):
++            return "keeper sender lease is live or unreadable"
++        for job, data in self.jobs.items():
++            ask = data.get("ask")
++            if ask and (ask.get("uncertain") or not self.answer_seen(ask)):
++                return f"{job} needs ask reconciliation"
++            if data.get("resuming"):
++                return f"{job} has a pending restart"
++            if any(go_notice(slot) for slot in data.get("runs", [])):
++                return f"{job} needs GO reconciliation"
++        for jobdir in self.state.iterdir():
++            if not JOB.fullmatch(jobdir.name):
++                continue
++            if jobdir.is_symlink() or not jobdir.is_dir():
++                return "job state is unreadable"
++            for directory in jobdir.glob("*-keeper-state"):
++                if (not directory.is_dir() or directory.is_symlink()
++                        or keeper_uncertain(directory / "ledger.jsonl")):
++                    return f"{jobdir.name} needs keeper reconciliation"
++        return None
++
+     def status(self):
+         running = self.running()
+         print("Running job " + (", ".join(dict.fromkeys(job for job, _ in running)) or "none"))
++        mode, generation = sender_control(self.state, self.cfg)
++        if mode == "held":
++            if blocker := self.hold_blocker(running):
++                print(f"Mac sender hold unconfirmed: {blocker}")
++            else:
++                print(f"Mac sender held (generation {generation})")
++        elif mode == "unconfirmed":
++            print("Mac sender control unconfirmed")
++        elif generation is not None:
++            if wake_uncertain(self.state, required=True):
++                print("Mac sender control unconfirmed: sender wake has not been reconciled")
++            else:
++                print(f"Mac sender active (generation {generation})")
+         for job, data in sorted(self.jobs.items()):
+             if self.job and self.job != job:
+                 continue
+@@ -1828,14 +1883,6 @@
+     return None
+
+
+-def boot_id():
+-    if sys.platform == "linux":
+-        with suppress(OSError, UnicodeError):
+-            return (PROC / "sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+-        return ""
+-    return run(["sysctl", "-n", "kern.bootsessionuuid"], timeout=20).stdout.strip()
+-
+-
+ def carry_keeper_state(previous: Path, state: Path) -> None:
+     state.mkdir()
+     for name in ("outgoing.txt", "sender-stopped"):
+@@ -1845,9 +1892,9 @@
+     ledger_file = previous / "ledger.jsonl"
+     memory = read_json(memory_file) if memory_file.exists() else {}
+     if memory.get("boot"):
+-        boot = boot_id()
++        boot = run(["sysctl", "-n", "kern.bootsessionuuid"], timeout=20).stdout.strip()
+         if not boot:
+-            raise RuntimeError("the start-up id could not be read")
++            raise RuntimeError("this Mac's start-up id could not be read")
+         if memory["boot"] != boot:
+             attempts = [json.loads(line) for line in ledger_file.read_text().splitlines()
+                         if line.strip()] if ledger_file.exists() else []
+@@ -1879,57 +1926,39 @@
+             container[key] += shift
+
+
+-def wake_bot(command: list[str]) -> int:
++def wake_bot(home, state, command, generation):
+     for attempt in range(WAKE_ATTEMPTS):
+         if attempt:
+             time.sleep(WAKE_INTERVAL)
+-        try:
+-            if run(command, check=False).returncode == 0:
++        with door_lock(state, blocking=True):
++            cfg = configuration(home)
++            if (sender_control(state, cfg) != ("active", generation)
++                    or cfg.get("wake") != command):
++                raise Refused("Mac sender changed; stale sender wake refused")
++            if generation is not None:
++                if wake_uncertain(state, required=True):
++                    raise Refused("sender wake has not been reconciled")
++                save(state / WAKE_RECEIPT, {"outcome": "uncertain"})
++            try:
++                result = run(command, check=False)
++            except (OSError, subprocess.TimeoutExpired) as error:
++                if generation is None:
++                    continue
++                raise Refused(f"sender wake {type(error).__name__}; reconcile before another wake") from None
++            if result.returncode == 0:
++                if generation is not None:
++                    save(state / WAKE_RECEIPT, {"outcome": "settled"})
+                 return 0
+-        except (OSError, subprocess.TimeoutExpired):
+-            continue
++            if generation is not None:
++                raise Refused("sender wake failed with unknown delivery; reconcile before another wake")
+     print("WAKE failed")
+     return 1
+-
+-
+-def linux_stat(directory):
+-    # The command in parentheses can contain spaces and closing parentheses.
+-    fields = (directory / "stat").read_bytes().rpartition(b") ")[2].split()
+-    if fields[0] in (b"Z", b"X", b"x"):
+-        return None
+-    return int(fields[2]), int(fields[19])  # pgrp and starttime, counting from state
+-
+-
+-def linux_owned(directory):
+-    uid = str(os.geteuid()).encode("ascii")
+-    for line in (directory / "status").read_bytes().splitlines():
+-        if line.startswith(b"Uid:"):
+-            return line.split()[1:3] == [uid, uid]  # real and effective UID
+-    return False
+-
+-
+-def linux_identity(pid, group=None):
+-    directory = PROC / str(pid)
+-    try:
+-        before = linux_stat(directory)
+-        if before is None or (group is not None and before[0] != group) or not linux_owned(directory):
+-            return None
+-        raw = (directory / "cmdline").read_bytes()
+-        boot = boot_id()
+-        if not raw or not boot or not linux_owned(directory) or linux_stat(directory) != before:
+-            return None
+-    except (OSError, IndexError, ValueError):
+-        return None
+-    args = raw.removesuffix(b"\0").split(b"\0")
+-    return [[before[1], boot], [os.fsdecode(arg) for arg in args]]
+
+
+ # Use the Darwin process table directly, including when a sandbox disallows ps.
+ def identity(pid):
+     if type(pid) is not int or pid <= 0:
+         return None
+-    if sys.platform == "linux":
+-        return linux_identity(pid)
+     lib = ctypes.CDLL(None, use_errno=True)
+     info = ctypes.create_string_buffer(136)  # struct proc_bsdinfo
+     if lib.proc_pidinfo(pid, 3, 0, info, len(info)) != len(info):  # PROC_PIDTBSDINFO
+@@ -1973,12 +2002,6 @@
+
+
+ def group_identities(group):
+-    if sys.platform == "linux":
+-        try:
+-            return {pid: stamp for path in PROC.iterdir() if path.name.isascii() and path.name.isdecimal()
+-                    if (pid := int(path.name)) > 0 and (stamp := linux_identity(pid, group)) is not None}
+-        except OSError:
+-            return {}
+     lib = ctypes.CDLL(None, use_errno=True)
+     group_only = 2  # PROC_PGRP_ONLY
+     size = lib.proc_listpids(group_only, group, None, 0)
+@@ -2037,11 +2060,12 @@
+
+
+ @contextmanager
+-def start(command, log, python, cwd=None):
++def start(command, log, python, cwd=None, *, keeper_lease=None):
+     # The worker cannot launch until its identity has been committed to door state.
+     boot = ("import runpy,sys; "
+-            "runpy.run_path(sys.argv[1])['worker'](sys.argv[2], sys.argv[3:])")
+-    argv = [python, "-I", "-B", "-c", boot, str(Path(__file__).resolve()), str(log), *command]
++            "runpy.run_path(sys.argv[1])['worker'](sys.argv[2], sys.argv[4:], sys.argv[3])")
++    argv = [python, "-I", "-B", "-c", boot, str(Path(__file__).resolve()), str(log),
++            str(keeper_lease) if keeper_lease else "", *command]
+     with log.open("xb") as output:
+         process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=output,
+                                    stderr=subprocess.STDOUT, start_new_session=True)
+@@ -2059,7 +2083,7 @@
+         pipe.flush()
+
+
+-def worker(log, argv):
++def worker(log, argv, keeper_lease=""):
+     slot = {"log": log}
+     atomic(sidecar(slot, "boot"), b"booted\n")
+     if sys.stdin.buffer.read(1) != b"1":
+@@ -2076,7 +2100,11 @@
+     signal.signal(signal.SIGTERM, terminate)
+     code = 1
+     try:
+-        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
++        with ExitStack() as stack:
++            inherited = ()
++            if keeper_lease:
++                inherited = (stack.enter_context(keeper_sender_lease(Path(keeper_lease))),)
++            child = subprocess.Popen(argv, stdin=subprocess.DEVNULL, pass_fds=inherited)
+         if stopping:
+             raise SystemExit(143)
+         atomic(sidecar(slot, "ready"), b"ready\n")
+@@ -2162,8 +2190,8 @@
+             door = Door(home, state, configuration(home), args.job)
+             print(door.wait(args.minutes or 110))
+             return 0
+-        cfg = configuration(home) if verb == "publish" else None
+-        author = publish_identity(cfg["clone"]) if cfg else None
++        requested = configuration(home) if verb not in HOLD_READS else None
++        author = publish_identity(requested["clone"]) if verb == "publish" else None
+         state.mkdir(mode=0o700, exist_ok=True)
+         wake = False
+         with ExitStack() as stack:
+@@ -2171,7 +2199,16 @@
+                 stack.enter_context(door_lock(state, blocking=verb == "resume"))
+             except BlockingIOError:
+                 raise Refused("Popcorn door is busy") from None
+-            door = Door(home, state, cfg or configuration(home), args.job)
++            cfg = configuration(home)
++            if requested is not None:
++                mode, generation = sender_control(state, cfg)
++                if mode != "active":
++                    raise Refused(f"Mac sender {'held' if mode == 'held' else 'control unconfirmed'}")
++                if requested != cfg:
++                    raise Refused("Mac sender configuration changed; stale Door command refused")
++                if generation is not None and wake_uncertain(state, required=True):
++                    raise Refused("sender wake has not been reconciled")
++            door = Door(home, state, cfg, args.job)
+             if verb == "publish":
+                 door.publish(author)
+             elif verb == "resume":
+@@ -2179,7 +2216,7 @@
+             else:
+                 getattr(door, verb)()
+         if wake and (command := door.cfg.get("wake")):
+-            return wake_bot(command)
++            return wake_bot(home, state, command, generation)
+         return 0
+     except Refused as error:
+         if verb == "video":
+--- a/factory/bot/kit/test_popcorn_door.py
++++ b/factory/bot/kit/test_popcorn_door.py
+@@ -29,7 +29,6 @@
+ BUILD = f"factory/builds/{JOB}"
+ LINE = "factory/popcorn-line"
+ TASK = "write-greeting"
+-SIGN_IN_NOTICE = "Slack needs you to sign in again."
+ FAKE = r'''
+ import json, subprocess, sys, time
+ from pathlib import Path
+@@ -49,8 +48,6 @@
+         if controls.get('observe_answer'):
+             (base / 'during-answer').write_text(state.read_text())
+         if 'reply_exit' in controls:
+-            if output := controls.get('reply_error'):
+-                print(output)
+             sys.exit(controls['reply_exit'])
+         words = controls.get('reply_words', 'KEEPER ready')
+         if '--code' in args:
+@@ -61,6 +58,10 @@
+         if message.startswith('GO '):
+             (base / 'during-go').write_text(state.read_text())
+         kind = 'go' if message.startswith('GO ') else 'ask'
++        if controls.get('hold_' + kind):
++            (base / ('in-flight-' + kind)).touch()
++            while not (base / ('release-' + kind)).exists():
++                time.sleep(0.02)
+         code = controls.get(kind, 0)
+         if isinstance(code, list):
+             attempts = sum(old[0] == 'slack' and old[1][2:4] == args[2:4]
+@@ -71,8 +72,6 @@
+                     log.write(kind + '\n')
+         if code == 6:
+             print(json.dumps({'unseen_at': time.time()}))
+-            if notice := controls.get('unseen_notice'):
+-                print(notice, file=sys.stderr)
+         elif code:
+             print('raw send failure')
+         else:
+@@ -98,7 +97,6 @@
+         sys.dont_write_bytecode = True
+         sys.path.insert(0, controls['probe_keeper'])
+         import keeper
+-        keeper.boot_id = lambda: controls['boot_id']
+         from types import SimpleNamespace
+         state = Path(args[args.index('--state') + 1])
+         params = SimpleNamespace(repo=args[args.index('--repo') + 1],
+@@ -226,72 +224,6 @@
+ print("last video diagnostic", file=sys.stderr)
+ sys.exit(9 if mode == "fail" else 0)
+ '''
+-
+-
+-class LinuxProcessTest(unittest.TestCase):
+-    def setUp(self):
+-        temp = self.enterContext(tempfile.TemporaryDirectory())
+-        self.proc = Path(temp)
+-        self.boot_file = self.proc / "sys/kernel/random/boot_id"
+-        self.boot_file.parent.mkdir(parents=True)
+-        self.boot_file.write_text("first-boot\n")
+-        self.enterContext(patch.object(popcorn_door.sys, "platform", "linux"))
+-        self.enterContext(patch.object(popcorn_door, "PROC", self.proc, create=True))
+-
+-    def process(self, pid, group=42, state="S", uid=None):
+-        directory = self.proc / str(pid)
+-        directory.mkdir()
+-        fields = [state, "1", str(group), *["0"] * 16, "500", "0"]
+-        (directory / "stat").write_text(f"{pid} (odd ) [name] (here) {' '.join(fields)}\n")
+-        uid = os.geteuid() if uid is None else uid
+-        (directory / "status").write_text(f"Name:\todd\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n")
+-        (directory / "cmdline").write_bytes(b"python\0-o\0with space\0\0")
+-        return directory
+-
+-    def test_identity_and_group_use_start_time_command_owner_and_boot(self):
+-        self.process(42)
+-        self.process(43, group=77)
+-        self.process(44, state="Z")
+-        self.process(45, uid=os.geteuid() + 1)
+-        self.process(46).joinpath("cmdline").unlink()
+-        self.process(47).joinpath("stat").write_bytes(b"incomplete stat")
+-        expected = [[500, "first-boot"], ["python", "-o", "with space", ""]]
+-        self.assertEqual(identity(42), expected)
+-        self.assertEqual(popcorn_door.group_identities(42), {42: expected})
+-        for pid in (44, 45, 46, 47, 48, -1, True):
+-            with self.subTest(pid=pid):
+-                self.assertIsNone(identity(pid))
+-        self.boot_file.write_text("next-boot\n")
+-        self.assertNotEqual(identity(42), expected)
+-        self.boot_file.unlink()
+-        self.assertIsNone(identity(42))
+-
+-    def test_process_that_exits_after_command_read_is_ignored(self):
+-        directory = self.process(42)
+-        self.assertIsNotNone(identity(42))
+-        read = Path.read_bytes
+-
+-        def exit_after_command(path):
+-            result = read(path)
+-            if path == directory / "cmdline":
+-                shutil.rmtree(directory)
+-            return result
+-
+-        with patch.object(Path, "read_bytes", exit_after_command):
+-            self.assertIsNone(identity(42))
+-        self.assertFalse(directory.exists())
+-
+-    def test_resume_rebases_keeper_state_after_a_linux_reboot(self):
+-        previous = self.proc / "previous"
+-        previous.mkdir()
+-        (previous / "memory.json").write_text(json.dumps({"boot": "previous-boot", "started_at": 200}))
+-        (previous / "ledger.jsonl").write_text('{"at": 300}\n')
+-        resumed = self.proc / "resumed"
+-        with patch.object(popcorn_door.time, "monotonic", return_value=150):
+-            popcorn_door.carry_keeper_state(previous, resumed)
+-        self.assertEqual(json.loads((resumed / "memory.json").read_text()),
+-                         {"boot": "first-boot", "started_at": 50})
+-        self.assertEqual(json.loads((resumed / "ledger.jsonl").read_text()), {"at": 150})
+
+
+ class DoorTest(unittest.TestCase):
+@@ -1045,7 +977,7 @@
+         self.config_file.write_text(json.dumps(self.config))
+         script = kit / "popcorn_door.py"
+         self.assertTrue(self.door("check", 0, script=script).endswith("PLAN OK"))
+-        python = sys.executable
++        python = "/opt/homebrew/bin/python3.11"
+         command = shlex.join([python, str(script), "--home", str(self.home), "status"])
+         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+         hook = subprocess.run([python, "-I", "-B", str(kit / "popcorn_guard.py"),
+@@ -1629,47 +1561,6 @@
+                         self.dot_lock.rmdir()
+                     job.write_bytes(published)
+
+-    def test_wait_surfaces_first_sign_in_notice_and_resumes_after_quiet_auth_polls(self):
+-        self.door("publish", 0)
+-        self.door("ask", 0)
+-        state = self.home / "state" / JOB / "job.json"
+-        before = state.read_bytes()
+-        self.controls(reply_exit=7, reply_error=SIGN_IN_NOTICE)
+-        self.assertEqual(self.timed_door("wait", "--minutes", "1"), (SIGN_IN_NOTICE, []))
+-
+-        self.controls(reply_exit=7, reply_error="untrusted helper output")
+-
+-        def recover(count):
+-            if count == 10:
+-                self.controls()
+-
+-        self.assertEqual(self.timed_door("wait", "--minutes", "12", on_sleep=recover),
+-                         ("Dot answered: run answer", [60] * 10))
+-        self.assertEqual(state.read_bytes(), before)
+-
+-    def test_sign_in_notice_on_uncertain_ask_is_visible_without_another_send(self):
+-        self.door("publish", 0)
+-        self.controls(ask=6, unseen_notice=SIGN_IN_NOTICE)
+-        output = self.door("ask", 1)
+-        self.assertEqual(output.count(SIGN_IN_NOTICE), 1)
+-        self.assertIn("may have gone", output)
+-        self.assertIn("may have gone", self.door("ask", 2))
+-        sends = [args for tool, args, _, _ in self.calls() if tool == "slack" and args[2] == "deliver"]
+-        self.assertEqual(len(sends), 1)
+-
+-    def test_answer_keeps_uncertain_ask_when_slack_needs_sign_in(self):
+-        self.door("publish", 0)
+-        self.controls(ask=6)
+-        self.door("ask", 1)
+-        state = self.home / "state" / JOB / "job.json"
+-        before = state.read_bytes()
+-        self.controls(reply_exit=7, reply_error=SIGN_IN_NOTICE)
+-        self.assertIn(SIGN_IN_NOTICE, self.door("answer", 1))
+-        self.assertEqual(state.read_bytes(), before)
+-        self.assertIn("may have gone", self.door("ask", 2))
+-        self.controls()
+-        self.door("answer", 0)
+-
+     def test_wait_for_reply_is_read_only(self):
+         self.assertIn("nothing to wait for", self.door("wait", 2))
+         self.assertFalse((self.home / "state").exists())
+@@ -1928,64 +1819,6 @@
+         self.door("stop", 0)
+         self.assertNotIn(" alive", self.door("status", 0, job=None))
+
+-    def test_remote_only_config_is_boolean_and_excludes_standby(self):
+-        for value in (0, 1, "true", None):
+-            with self.subTest(value=value):
+-                self.config_file.write_text(json.dumps(self.config | {"remote_only": value}))
+-                with self.assertRaisesRegex(popcorn_door.Refused, "remote_only must be a boolean"):
+-                    popcorn_door.configuration(self.home)
+-        for enabled in (True, False):
+-            with self.subTest(enabled=enabled):
+-                self.config_file.write_text(json.dumps(
+-                    self.config | {"remote_only": enabled, "gate_after": 0}))
+-                if enabled:
+-                    with self.assertRaisesRegex(popcorn_door.Refused, "remote_only.*gate_after"):
+-                        popcorn_door.configuration(self.home)
+-                else:
+-                    self.assertEqual(popcorn_door.configuration(self.home)["gate_after"], 0)
+-
+-    def test_remote_only_go_and_resume_launch_signed_observer(self):
+-        signers = self.home / "fixture-signers"
+-        signers.write_text("synthetic signer fixture")
+-        self.config.update(remote_only=True, signers=str(signers))
+-        self.config_file.write_text(json.dumps(self.config))
+-        self.resume_fixture()
+-        self.release("keeper")
+-        (self.home / "release-keeper").unlink()
+-        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+-        self.assertEqual(out, f"RESUMED {JOB}")
+-
+-        keepers = [args for tool, args, _, _ in self.calls() if tool == "keeper" and "--send" in args]
+-        alarms = [args for tool, args, _, _ in self.calls() if tool == "line_guard" and args[0] == "check"]
+-        self.assertEqual(len(keepers), 2)
+-        self.assertEqual(len(alarms), 2)
+-        for args in keepers:
+-            self.assertNotIn("--run-gate", args)
+-            self.assertNotIn("--gate-after", args)
+-        for args in alarms:
+-            self.assertEqual(args[args.index("--signers") + 1], str(signers))
+-        messages = [message for tool, _, message, _ in self.calls()
+-                    if tool == "slack" and (message or "").startswith("GO ")]
+-        self.assertEqual(len(messages), 1)
+-
+-        verdicts = self.clone / "factory/verdicts"
+-        verdicts.mkdir()
+-        commit = self.tip()
+-        (verdicts / f"{TASK}.json").write_text(json.dumps(
+-            {"task": TASK, "verdict": "PASSED", "commit": commit,
+-             "judged_at": "2026-01-01T00:00:00+00:00"}))
+-        self.push("remote task verdict")
+-        waiting = self.door("result", 0).splitlines()
+-        self.assertIn(f"{TASK} PASSED", waiting)
+-        self.assertIn("ASSEMBLY waiting stale", waiting)
+-        self.assertNotIn("DONE", waiting)
+-
+-        (verdicts / "_assembly.json").write_text(json.dumps(
+-            {"status": "PASSED", "inputs": {TASK: commit}, "commit": self.tip()}))
+-        self.push("remote assembly verdict")
+-        self.assertIn("ASSEMBLY PASSED current", self.door("result", 0).splitlines())
+-        self.assertEqual(self.door("wait", 0), "NEEDS REVIEW: run result")
+-
+     def test_go_fails_if_a_worker_exits_at_start(self):
+         self.ready()
+         self.controls(person=[0, 3])
+@@ -2029,14 +1862,14 @@
+         ledger.append(dict(rule="OFF_PLAN", at=past - 60, until=past - 30,
+                            status="ARRIVED", arrived_at=past))
+         (state / "ledger.jsonl").write_text("".join(json.dumps(row) + "\n" for row in ledger))
++        sysctl = self.home / "sysctl"
++        sysctl.write_text("#!/bin/sh\nprintf '%s\\n' new-boot\n")
++        sysctl.chmod(0o700)
+         before = sorted(self.calls())
+         self.crash_workers(list(old["programs"].values()))
+-        self.controls(probe_keeper=str(REF), boot_id="new-boot", check_since=True,
+-                      person=[None, 0], line_guard=[None, 0])
+-        self.enterContext(patch.object(popcorn_door, "boot_id", return_value="new-boot"))
+-        self.addCleanup(self.timed_door, "stop", job=None)
+-        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+-        self.assertEqual(out, f"RESUMED {JOB}")
++        self.controls(probe_keeper=str(REF), check_since=True, person=[None, 0], line_guard=[None, 0])
++        with patch.dict(os.environ, {"PATH": f"{self.home}:{os.environ['PATH']}"}):
++            self.assertEqual(self.door("resume", 0, job=None), f"RESUMED {JOB}")
+         keeper_calls = [args for tool, args, _, _ in self.calls()
+                         if tool == "keeper" and "--send" in args]
+         self.assertEqual(len(keeper_calls), 2)
+@@ -2067,12 +1900,10 @@
+                          [call for call in before if call[0] == "slack"])
+         self.assertEqual((self.home / "presses").read_text(), "go\n")
+         self.pass_gate()
+-        self.timed_door("review", on_sleep=lambda _: time.sleep(0.02))
++        self.door("review", 0)
+         self.finish_review()
+-        result, _ = self.timed_door("result", elapsed=time.monotonic)
+-        self.assertEqual(result.splitlines()[-1], "DONE")
+-        out, _ = self.timed_door("resume", job=None, elapsed=time.monotonic)
+-        self.assertEqual(out, "Nothing to resume")
++        self.assertEqual(self.door("result", 0).splitlines()[-1], "DONE")
++        self.assertEqual(self.door("resume", 0, job=None), "Nothing to resume")
+
+     def test_resume_concurrent_and_repeated_restarts_only_owned_workers_once(self):
+         path = self.resume_fixture()
+@@ -2197,7 +2028,12 @@
+             "from pathlib import Path\n"
+             "home = Path(__file__).parent\n"
+             "with (home / 'state/.lock').open() as lock:\n"
+-            "    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
++            "    try:\n"
++            "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
++            "    except BlockingIOError:\n"
++            "        pass\n"
++            "    else:\n"
++            "        raise AssertionError('wake must be serialized by the Door lock')\n"
+             "with (home / 'wakes').open('a') as log:\n"
+             "    log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+             "sys.exit(not (home / 'wake-ready').exists())\n"
+@@ -2205,6 +2041,189 @@
+         self.config["wake"] = [sys.executable, str(script), "one argument"]
+         self.config_file.write_text(json.dumps(self.config))
+         return self.home / "wakes"
++
++    def sender_control(self, mode, generation):
++        state = self.home / "state"
++        state.mkdir(exist_ok=True)
++        with popcorn_door.door_lock(state):
++            self.config["sender_generation"] = generation
++            popcorn_door.save(self.config_file, self.config)
++            popcorn_door.save(state / "sender-control.json", dict(mode=mode, generation=generation))
++            receipt = state / "sender-wake.json"
++            if not receipt.exists():
++                popcorn_door.save(receipt, {"outcome": "settled"})
++
++    def test_sender_hold_keeps_reads_and_stop_and_refuses_new_work(self):
++        self.sender_control("held", 1)
++        status = self.door("status", 0, job=None)
++        self.assertIn("Running job none", status)
++        self.assertIn("Mac sender held (generation 1)", status)
++        self.assertIn("PLAN OK", self.door("check", 0))
++        self.assertIn("STOPPED", self.door("stop", 0, job=None))
++        for verb in ("publish", "ask", "go", "resume", "review", "video"):
++            with self.subTest(verb=verb):
++                code = 1 if verb == "video" else 2
++                self.assertIn("Mac sender held", self.door(verb, code,
++                                                           job=None if verb == "resume" else JOB))
++        self.assertEqual(self.calls(), [])
++        self.sender_control("active", 2)
++        self.door("publish", 0)
++        self.assertIn("ASKED", self.door("ask", 0))
++
++    def test_sender_hold_refuses_incomplete_invalid_or_mismatched_state(self):
++        self.config["sender_generation"] = 2
++        self.config_file.write_text(json.dumps(self.config))
++        state = self.home / "state" / "sender-control.json"
++        for contents in (None, '{"generation":1,"mode":"active"}',
++                         '{"generation":2,"mode":"active","mode":"held"}',
++                         '{"generation":true,"mode":"active"}',
++                         '{"generation":2,"mode":"open"}'):
++            with self.subTest(contents=contents):
++                if contents is not None:
++                    state.write_text(contents)
++                self.assertIn("Mac sender control unconfirmed", self.door("status", 0, job=None))
++                self.assertIn("Mac sender control unconfirmed", self.door("publish", 2))
++        alias = state.with_name("also-sender-control.json")
++        state.rename(alias)
++        state.symlink_to(alias)
++        alias.write_text('{"generation":2,"mode":"active"}')
++        self.assertIn("Mac sender control unconfirmed", self.door("status", 0, job=None))
++        state.rename(state.with_name("rejected-control-alias"))
++        alias.rename(state)
++        del self.config["sender_generation"]
++        self.config_file.write_text(json.dumps(self.config))
++        self.assertIn("Mac sender control unconfirmed", self.door("resume", 2, job=None))
++
++    def test_sender_hold_waits_for_an_in_flight_ask_and_requires_readback(self):
++        self.sender_control("active", 1)
++        self.door("publish", 0)
++        self.controls(hold_ask=True)
++        state = self.home / "state"
++        release = self.home / "release-ask"
++        with ThreadPoolExecutor(max_workers=1) as pool:
++            pending = pool.submit(self.door, "ask", 0)
++            try:
++                self.await_marker(self.home / "in-flight-ask")
++                with self.assertRaises(BlockingIOError), popcorn_door.door_lock(state):
++                    self.fail("the hold writer raced an in-flight ask")
++                self.assertIn("Popcorn door is busy", self.door("status", 2, job=None))
++            finally:
++                release.touch()
++            self.assertIn("ASKED", pending.result(timeout=10))
++        self.sender_control("held", 2)
++        self.assertIn("needs ask reconciliation", self.door("status", 0, job=None))
++        self.assertIn("Dot's words", self.door("answer", 0))
++        self.assertIn("Mac sender held (generation 2)", self.door("status", 0, job=None))
++        self.assertIn("Mac sender held", self.door("go", 2))
++
++    def await_marker(self, marker):
++        deadline = time.monotonic() + 10
++        while not marker.exists():
++            if time.monotonic() >= deadline:
++                self.fail(f"fixture did not write {marker.name}")
++            time.sleep(0.02)
++
++    def test_sender_cannot_confirm_hold_with_unsettled_go_restart_or_keeper(self):
++        self.sender_control("held", 2)
++        jobdir = self.home / "state" / JOB
++        keep = jobdir / "1-keeper-state"
++        keep.mkdir(parents=True)
++        jobfile = jobdir / "job.json"
++        slot = {"number": 1, "programs": {}, "stopped": True, "go": "maybe sent"}
++        popcorn_door.save(jobfile, {"runs": [slot], "last": "DONE"})
++        self.assertIn("needs GO reconciliation", self.door("status", 0, job=None))
++        popcorn_door.save(jobfile, {"runs": [slot | {"go": "sent"}], "resuming": slot})
++        self.assertIn("pending restart", self.door("status", 0, job=None))
++        popcorn_door.save(jobfile, {"runs": [slot | {"go": "sent"}], "last": "DONE"})
++        ledger = keep / "ledger.jsonl"
++        attempt = {"rule": "OFF_PLAN", "at": 1.0, "status": "UNKNOWN", "pending": True}
++        ledger.write_text(json.dumps(attempt) + "\n")
++        self.assertIn("needs keeper reconciliation", self.door("status", 0, job=None))
++        with ledger.open("a") as file:
++            file.write(json.dumps(attempt | {"status": "ARRIVED", "pending": False}) + "\n")
++        self.assertIn("Mac sender held (generation 2)", self.door("status", 0, job=None))
++        with ledger.open("a") as file:
++            file.write('{"invalid":true}\n')
++        self.assertIn("needs keeper reconciliation", self.door("status", 0, job=None))
++
++    def test_sender_keeper_child_holds_lease_after_wrapper_exits(self):
++        self.sender_control("held", 2)
++        state = self.home / "state"
++        marker = self.home / "keeper-child-ready"
++        release = self.home / "release-child-lease"
++        child = self.home / "lease-probe.py"
++        child.write_text(
++            "import time\n"
++            "from pathlib import Path\n"
++            "home = Path(__file__).parent\n"
++            "(home / 'keeper-child-ready').touch()\n"
++            "while not (home / 'release-child-lease').exists():\n"
++            "    time.sleep(.01)\n"
++        )
++        popen = subprocess.Popen
++        wrappers = []
++
++        def track_wrapper(*args, **kwargs):
++            wrappers.append(popen(*args, **kwargs))
++            return wrappers[-1]
++
++        with patch.object(popcorn_door.subprocess, "Popen", track_wrapper), \
++                popcorn_door.start([sys.executable, str(child)], self.home / "lease-probe.log",
++                                 sys.executable, keeper_lease=state) as wrapper:
++            pass
++        try:
++            self.await_marker(marker)
++            self.assertEqual(identity(wrapper["pid"]), wrapper["identity"])
++            os.kill(wrapper["pid"], signal.SIGKILL)  # Only the temporary fixture wrapper.
++            self.assertIn("keeper sender lease is live", self.door("status", 0, job=None))
++        finally:
++            release.touch()
++            wrappers[0].wait(timeout=5)
++        deadline = time.monotonic() + 5
++        while "keeper sender lease is live" in (status := self.door("status", 0, job=None)):
++            self.assertLess(time.monotonic(), deadline)
++            time.sleep(.02)
++        self.assertIn("Mac sender held (generation 2)", status)
++
++    def test_sender_refuses_wake_captured_before_hold_and_inverse(self):
++        wakes = self.wake_fixture()
++        (self.home / "wake-ready").touch()
++        self.sender_control("active", 1)
++        self.door("publish", 0)
++        self.door("ask", 0)
++        self.door("answer", 0)
++
++        wake = popcorn_door.wake_bot
++        def handover(home, state, command, generation):
++            self.sender_control("held", 2)
++            self.assertIn("Mac sender held (generation 2)", self.door("status", 0, job=None))
++            self.assertIn("Mac sender held", self.door("resume", 2, job=None))
++            # This synthetic writer stands in for authorization after server reconciliation.
++            self.sender_control("active", 3)
++            return wake(home, state, command, generation)
++
++        with patch.object(popcorn_door, "wake_bot", side_effect=handover):
++            output, _ = self.timed_door("resume", code=2, job=None)
++        self.assertIn("stale sender wake refused", output)
++        self.assertFalse(wakes.exists())
++        self.door("resume", 0, job=None)
++        self.assertEqual(wakes.read_text().splitlines(), ['["one argument"]'])
++
++    def test_sender_records_unconfirmed_wake_and_refuses_handover(self):
++        wakes = self.wake_fixture()
++        self.sender_control("active", 1)
++        self.door("publish", 0)
++        self.door("ask", 0)
++        self.door("answer", 0)
++        self.assertIn("sender wake failed with unknown delivery", self.door("resume", 2, job=None))
++        self.assertEqual(len(wakes.read_text().splitlines()), 1)
++        for verb in ("publish", "ask", "go", "resume"):
++            self.assertIn("sender wake has not been reconciled",
++                          self.door(verb, 2, job=None if verb == "resume" else JOB))
++        self.assertEqual(len(wakes.read_text().splitlines()), 1)
++        self.sender_control("held", 2)
++        self.assertIn("hold unconfirmed: sender wake has not been reconciled",
++                      self.door("status", 0, job=None))
+
+     def test_resume_wakes_only_for_outstanding_work(self):
+         wakes = self.wake_fixture()

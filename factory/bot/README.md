@@ -21,6 +21,8 @@ Before enabling the bot loop, supply two items outside this repo:
 
 Use the Door in `kit/` for the server. Set `remote_only` to `true` to let the remote tester judge the work. Leave out `gate_after` in that mode. To accept signed assembly results on the line, also set `line_only_assembly` to `true` and supply `signers`.
 
+For the separate Mac sender, apply `git apply factory/bot/mac-sender.patch` from the root of a fresh copy. This replaces the server Door and its tests. Run `python3.11 -B -m unittest discover -s factory/bot/kit -k test_sender`. The patch alone does not turn off sending. The Mac requires a positive `sender_generation` and a matching private `state/sender-control.json` with the same `generation` and `"mode": "held"`. Check the status before starting another sender.
+
 ## Test it
 
 ```
