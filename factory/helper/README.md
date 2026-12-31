@@ -8,7 +8,6 @@ Copy `settings.example.json` to a private file outside this folder.
 Set `sender_name` and `dot_name` to the names shown in Slack.
 Set `lock_dir` to the absolute path of the shared send lock folder.
 Its parent must exist. Use the same path for every sender.
-Use one lock for all senders. The parent directory must exist.
 Leave out `~` and any spaces at either end of the three values.
 Keep the settings file private.
 Use `--settings FILE` or set `POPCORN_HELPER_SETTINGS`.
