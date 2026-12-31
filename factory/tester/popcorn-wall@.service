@@ -1,0 +1,49 @@
+[Unit]
+Description=Popcorn test wall (%i)
+JobTimeoutSec=330s
+PartOf=popcorn-tester.service
+CollectMode=inactive-or-failed
+
+[Service]
+Type=exec
+ExecStartPre=+/usr/bin/python3 -IB /opt/popcorn/current/in_wall.py --prune
+ExecStart=/usr/bin/python3 -IB /opt/popcorn/current/in_wall.py
+ExecStopPost=+/usr/bin/python3 -IB /opt/popcorn/current/in_wall.py --outcome %i
+DynamicUser=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+PrivateIPC=yes
+ProtectHome=tmpfs
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @reboot @swap @raw-io @module @debug io_uring_setup:EPERM
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+InaccessiblePaths=/var/lib/popcorn /etc/popcorn
+InaccessiblePaths=/var/lib/popcorn-wall
+InaccessiblePaths=-/opt/popcorn/sample-toolchain
+TemporaryFileSystem=/usr/share:ro /tmp:rw,nosuid,nodev,size=192M,mode=1777 /var/tmp:ro
+TemporaryFileSystem=/run:ro
+BindReadOnlyPaths=/var/lib/popcorn/jobs/%i:/opt/popcorn/job
+BindReadOnlyPaths=-/var/lib/popcorn/jobs/%i/tools:/measure:norbind
+BindReadOnlyPaths=/opt/popcorn/nodejs:/usr/share/nodejs /usr/share/zoneinfo /usr/share/git-core
+MemoryMax=450M
+MemorySwapMax=0
+OOMPolicy=kill
+TasksMax=64
+CPUWeight=10
+RuntimeMaxSec=300
+TimeoutStopSec=5
+KillMode=control-group
+StandardInput=null
+# Each instance has a fresh file. The post-stop command reopens stdout.
+StandardOutput=append:/var/lib/popcorn-wall/%i.output
+StandardError=null

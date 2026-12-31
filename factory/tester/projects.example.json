@@ -1,0 +1,9 @@
+[
+  {
+    "name": "sample",
+    "checkout": "/var/lib/popcorn/projects/sample",
+    "line": "factory/popcorn-line",
+    "origin": "git@github.com:example/Sample.git",
+    "line_only_assembly": true
+  }
+]

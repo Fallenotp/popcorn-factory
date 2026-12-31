@@ -1,0 +1,32 @@
+[Unit]
+Description=Popcorn tester
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=popcorn
+Group=popcorn
+WorkingDirectory=/var/lib/popcorn
+ExecStart=/usr/bin/python3 -IB /opt/popcorn/current/tester.py
+Restart=always
+RestartSec=3s
+WatchdogSec=30s
+TimeoutStartSec=20s
+TimeoutStopSec=10s
+KillMode=control-group
+MemoryMax=250M
+MemorySwapMax=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/popcorn
+UMask=0077
+Environment=TMPDIR=/var/lib/popcorn/tmp
+EnvironmentFile=/etc/popcorn/tester.env
+Environment=GIT_TERMINAL_PROMPT=0
+Environment="GIT_SSH_COMMAND=/usr/bin/ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/etc/popcorn/known_hosts -o GlobalKnownHostsFile=/dev/null -i \"$POPCORN_SIGNING_KEY\""
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,54 @@
+#!/usr/bin/python3 -IB
+"""Expose the locked Cargo acceptance commands in a configured wall."""
+
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from wall_tools import ROOM_TOOLS, stage_target  # noqa: E402
+
+METADATA = ["metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"]
+TESTS = (["test", "--workspace"], ["test", "-p", "core-types", "--test", "acceptance_types"],
+         ["test", "-p", "core-store", "--test", "acceptance_storage"])
+
+
+def reject_workspace_config(work):
+    for directory in (work, *work.parents):
+        for name in ("config", "config.toml"):
+            path = directory / ".cargo" / name
+            if path.exists() or path.is_symlink():
+                raise ValueError("Workspace Cargo configuration overrides sealed settings")
+
+
+def acceptance_target(argv, work):
+    if argv[:-4] not in TESTS or argv[-4:-1] != ["--locked", "--offline", "--target-dir"]:
+        raise ValueError("Command is outside the sealed Cargo acceptance contract")
+    target = Path(argv[-1])
+    parent = target.parent
+    if (not target.is_absolute() or parent.parent != Path("/tmp") or target.name != "target"
+            or not parent.name.startswith("sample-acceptance-") or work != parent / "workspace"
+            or parent.is_symlink() or parent.stat().st_uid != os.getuid()
+            or parent.stat().st_mode & 0o077 or target.exists() or target.is_symlink()):
+        raise ValueError("Cargo target is outside the current private acceptance directory")
+    return target
+
+
+def run(argv):
+    cargo = str(ROOM_TOOLS / "toolchain/rust/bin/cargo")
+    if argv != ["--version"]:
+        work = Path.cwd()
+        reject_workspace_config(work)
+        if argv != METADATA:
+            target = acceptance_target(argv, work)
+            if pin := os.environ.get("SAMPLE_SEED_SHA256"):
+                stage_target(work, target, pin)
+    os.execve(cargo, [cargo, *argv], os.environ)
+
+
+if __name__ == "__main__":
+    try:
+        run(sys.argv[1:])
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"sealed Cargo: {exc}", file=sys.stderr)
+        sys.exit(125)
