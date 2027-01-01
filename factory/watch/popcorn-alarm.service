@@ -1,0 +1,23 @@
+[Unit]
+Description=Popcorn tester alarm to Dot
+
+[Service]
+Type=oneshot
+User=popcorn
+Group=popcorn
+Slice=popcorn.slice
+StateDirectory=popcorn-watch
+StateDirectoryMode=0700
+# The shared Dot lock needs group search bits that 0077 would strip.
+UMask=0027
+Environment=HOME=/home/popcorn
+Environment=PATH=/var/lib/popcorn-chrome/release/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHON=/usr/bin/python3
+Environment=RELEASE=/var/lib/popcorn-chrome/release
+Environment=POPCORN_CHROME_SOCKET=/var/lib/popcorn-chrome/state/hand.sock
+ExecStart=/usr/bin/python3 -EB /opt/popcorn-watch/dot_alarm.py
+TimeoutStartSec=600
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/popcorn-chrome/state

@@ -28,12 +28,14 @@ Stage the files listed in `release.sha256` and the manifest in
 On Popcorn's server, make a key that only this job uses, with no passphrase, at
 `/home/popcorn/.ssh/tester-alive`. Put the tester's checked host key in
 `/home/popcorn/.ssh/tester_known_hosts`. Folder `.ssh` and key belong to
-`popcorn`: folder mode 0700, key mode 0600.
+`popcorn`: folder mode 0700, key mode 0600. `tester_known_hosts` also belongs to
+`popcorn`, mode 0600.
 
 On the tester, make an account `popcornread` with shell `/bin/sh`, home
 `/var/lib/popcornread` and no password. Its `.ssh/authorized_keys` gets one line:
 `restrict,from="POPCORN_HOST",command="/usr/bin/sudo -n -u popcorn /usr/bin/cat /var/lib/popcorn/alive.json"`,
-then a space and the public key. Home, `.ssh` and the file belong to `root`
+then a space and the public key. Replace `POPCORN_HOST` with Popcorn's
+server address. Home, `.ssh` and the file belong to `root`
 with group `popcornread`: folders 0750, file 0640. The account cannot change them.
 
 `/etc/sudoers.d/popcornread` (root, mode 0440) holds only this line:
@@ -45,3 +47,15 @@ there as `alive-key.conf`, replace the word `TESTER_HOST` with the tester's
 address, and run `systemctl daemon-reload`.
 
 To test it, ask for another file with the key. Only the note must come back.
+
+## Tell Dot when the tester stops answering
+
+`popcorn-alarm.timer` runs `dot_alarm.py` every five minutes. When the watch
+has said twice in a row that the tester has been quiet, it types one fixed sentence into the
+Slack chat with Dot, once per outage. It uses the keeper's window sender and
+shared lock, and never types again when it cannot tell whether a send went.
+It only reads the watch's line and keeps its own count and lock.
+
+Install `dot_alarm.py` in `/opt/popcorn-watch/` and the two units in
+`/etc/systemd/system/`. It is off until `/opt/popcorn-watch/dot-alarm.on`
+exists. Remove that file to switch it off.

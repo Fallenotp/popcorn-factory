@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule Popcorn tester alarm to Dot
+
+[Timer]
+OnCalendar=*-*-* *:02/5:00 UTC
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
