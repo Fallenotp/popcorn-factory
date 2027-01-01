@@ -22,3 +22,26 @@ The installer expects a keeper directory without `slack_window.py`.
 Stage the files listed in `release.sha256` and the manifest in
 `/opt/popcorn-watch/`. Take `keeper.py` and `popcorn_settings.py` from
 `factory/helper/`. Keep logs and private settings outside Git.
+
+## Read the tester's sign of life
+
+On Popcorn's server, make a key that only this job uses, with no passphrase, at
+`/home/popcorn/.ssh/tester-alive`. Put the tester's checked host key in
+`/home/popcorn/.ssh/tester_known_hosts`. Folder `.ssh` and key belong to
+`popcorn`: folder mode 0700, key mode 0600.
+
+On the tester, make an account `popcornread` with shell `/bin/sh`, home
+`/var/lib/popcornread` and no password. Its `.ssh/authorized_keys` gets one line:
+`restrict,from="POPCORN_HOST",command="/usr/bin/sudo -n -u popcorn /usr/bin/cat /var/lib/popcorn/alive.json"`,
+then a space and the public key. Home, `.ssh` and the file belong to `root`
+with group `popcornread`: folders 0750, file 0640. The account cannot change them.
+
+`/etc/sudoers.d/popcornread` (root, mode 0440) holds only this line:
+`popcornread ALL=(popcorn) NOPASSWD: /usr/bin/cat /var/lib/popcorn/alive.json`
+
+On Popcorn's server, make the folder
+`/etc/systemd/system/popcorn-watch.service.d`, copy `alive-key.conf.example`
+there as `alive-key.conf`, replace the word `TESTER_HOST` with the tester's
+address, and run `systemctl daemon-reload`.
+
+To test it, ask for another file with the key. Only the note must come back.

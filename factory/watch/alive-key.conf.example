@@ -1,0 +1,4 @@
+# Fetch the tester's sign of life first. If that fails, the old note stays,
+# goes stale and the watch says BROKEN. Replace TESTER_HOST.
+[Service]
+ExecStartPre=-/bin/sh -c 'cd /var/lib/popcorn-watch && timeout 25 ssh -T -F /dev/null -i /home/popcorn/.ssh/tester-alive -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/popcorn/.ssh/tester_known_hosts popcornread@TESTER_HOST > alive.new && test -s alive.new && mv alive.new alive.json'

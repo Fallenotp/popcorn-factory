@@ -24,3 +24,16 @@ def test_timer(kind: str, schedule: str, script: str) -> None:
         == f"/usr/bin/python3 -EB /opt/popcorn-watch/{script}"
     )
     assert unit["Service"]["Type"] == "oneshot"
+
+
+def test_alive_key_example() -> None:
+    unit = ConfigParser(interpolation=None)
+    unit.read(Path(__file__).resolve().parent / "alive-key.conf.example")
+    assert unit["Service"]["ExecStartPre"] == (
+        "-/bin/sh -c 'cd /var/lib/popcorn-watch && timeout 25 ssh -T -F /dev/null "
+        "-i /home/popcorn/.ssh/tester-alive -o IdentitiesOnly=yes -o BatchMode=yes "
+        "-o ConnectTimeout=10 -o StrictHostKeyChecking=yes "
+        "-o UserKnownHostsFile=/home/popcorn/.ssh/tester_known_hosts "
+        "popcornread@TESTER_HOST > alive.new && test -s alive.new "
+        "&& mv alive.new alive.json'"
+    )
