@@ -1,0 +1,5 @@
+# Only for a third project. Copy into popcorn-watch.service.d and
+# popcorn-daily.service.d as projects.conf. Without it the two defaults apply.
+[Service]
+Environment="POPCORN_PROJECTS=popcorn=/var/lib/popcorn/projects/popcorn sample=/var/lib/popcorn/projects/sample third=/var/lib/popcorn/projects/third"
+ReadWritePaths=/var/lib/popcorn/projects/third/.git/objects

@@ -16,7 +16,7 @@ Run `bash factory/watch/verify.sh` from the repository root with Python 3.11,
 pytest, Git, Ruff and ShellCheck. The tests use a simulated sender.
 
 Use `install.sh` only for a fresh installation with the example layout.
-Match both checkouts in `tester_watch.py` to the service write paths.
+The checkouts are the `POPCORN_PROJECTS` setting; see below.
 Check the helper and shared lock paths against your [browser setup](../helper/README.md).
 The installer expects a keeper directory without `slack_window.py`.
 Stage the files listed in `release.sha256` and the manifest in
@@ -59,3 +59,25 @@ It only reads the watch's line and keeps its own count and lock.
 Install `dot_alarm.py` in `/opt/popcorn-watch/` and the two units in
 `/etc/systemd/system/`. It is off until `/opt/popcorn-watch/dot-alarm.on`
 exists. Remove that file to switch it off.
+
+## Add a third project
+
+Without `POPCORN_PROJECTS` the watch reads the two default projects. A bad
+setting makes it say `BROKEN The project setting is wrong`. The row name must
+equal the `third` name in the setting. To add the project, away from 00:02 UTC:
+
+1. Stop `popcorn-watch.timer`.
+2. Copy the new code and `release.sha256`, keeping owner and mode.
+3. Add the tester's row.
+4. Wait until the tester's own note on the tester lists all three, each with a
+   last good look.
+5. Install `projects.conf.example` as `projects.conf`, mode 0644, in
+   `popcorn-watch.service.d` and `popcorn-daily.service.d`, then run
+   `systemctl daemon-reload`.
+6. Start `popcorn-watch.service` once and read its line. If it says BROKEN, do
+   the undo.
+7. Start the timer.
+
+Undo, away from 00:02 UTC: stop the timer, remove the tester's row and both
+`projects.conf` files, run `systemctl daemon-reload`, wait until the tester's
+own note lists two projects, start the watch once, then start the timer.

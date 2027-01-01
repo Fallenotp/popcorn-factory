@@ -12,10 +12,21 @@ import keeper
 from read_alive import read_alive
 
 STATE = Path("/var/lib/popcorn-watch")
-REPOS = {
-    "popcorn": Path("/var/lib/popcorn/projects/popcorn"),
-    "sample": Path("/var/lib/popcorn/projects/sample"),
-}
+def parse_projects(text: str) -> dict[str, Path] | None:
+    """Read "name=/folder ..." pairs; None means the setting is wrong."""
+    pairs = [part.partition("=") for part in text.split()]
+    repos = {name: Path(folder) for name, _, folder in pairs}
+    good = all(name and folder.startswith("/") for name, _, folder in pairs)
+    return repos if pairs and good and len(repos) == len(pairs) else None
+
+
+# Set in a systemd drop-in, see projects.conf.example.
+REPOS = parse_projects(
+    os.environ.get(
+        "POPCORN_PROJECTS",
+        "popcorn=/var/lib/popcorn/projects/popcorn sample=/var/lib/popcorn/projects/sample",
+    )
+)
 LINE = "refs/heads/factory/popcorn-line"
 PREFIX = "refs/heads/dot/"
 
@@ -114,7 +125,7 @@ def describe(
                 return f"BROKEN {name} look is in the future"
             if row["waiting_parts"] and not any(k.startswith(name + "/") for k in keys):
                 keys[name] = name + " (tester busy, part unnamed)"
-        source = "Tester answered, both projects checked"
+        source = "Tester answered, all projects checked"
     for key in seen.keys() - keys.keys():
         del seen[key]
     for key in keys:
@@ -155,7 +166,7 @@ def record(root: Path, now: datetime, line: str, state: State) -> None:
     write(root / "watch.json", json.dumps(asdict(state)))
 
 
-def look(root: Path, now: datetime, repos: dict[str, Path]) -> None:
+def look(root: Path, now: datetime, repos: dict[str, Path] | None) -> None:
     path = root / "watch.json"
     try:
         state = State(**json.loads(path.read_text())) if path.exists() else State()
@@ -167,6 +178,9 @@ def look(root: Path, now: datetime, repos: dict[str, Path]) -> None:
             raise ValueError("invalid waiting time")
     except (ValueError, TypeError):
         record(root, now, "BROKEN Watch history damaged", State())
+        return
+    if repos is None:
+        record(root, now, "BROKEN The project setting is wrong", state)
         return
     alive = root / "alive.json"
     state.heartbeat |= os.path.lexists(alive)

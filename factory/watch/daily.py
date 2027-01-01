@@ -81,6 +81,10 @@ def combine(root: Path, now: datetime, history: Iterable[dict]) -> list[dict]:
 
 
 def report(root: Path, now: datetime, rows: list[dict]) -> None:
+    if REPOS is None:
+        said = {"error": "BROKEN The project setting is wrong"}
+        write(root / "report.json", json.dumps(said | {"until": now.isoformat()}))
+        return
     lines = "\n".join(json.dumps(r) for r in rows)
     with tempfile.TemporaryDirectory(dir=root) as directory:
         write(Path(directory) / f"{now.date()}.jsonl", lines)
@@ -111,6 +115,6 @@ def report(root: Path, now: datetime, rows: list[dict]) -> None:
 if __name__ == "__main__":
     now = datetime.now(UTC)
     history = (
-        row for name, repo in REPOS.items() for row in published(name, repo, now)
+        row for name, repo in (REPOS or {}).items() for row in published(name, repo, now)
     )
     report(STATE, now, combine(STATE, now, history))
