@@ -53,7 +53,7 @@ Add one row for each part to the `tasks` list in `factory/tasks.json`:
 - `id`: small letters, numbers and dashes. Never used before.
 - `needs`: the ids that must pass first. An empty list means it can start now.
 - `files`: the only files this task may change. Give each file one owner.
-- `done`: the command that proves it works. It runs from the top of the repo and must finish within 5 minutes. Write it so it needs no internet.
+- `done`: the command that proves it works. It runs from the top of the repo and must finish within 5 minutes. Write it so it needs no internet. If a task needs libraries the tester lacks, put a task before it in which Dot fetches them into the repo (`factory/bot/template/CLAUDE.md` has the exact rule).
 
 - `before_task`: twelve answers, written before any code. The bot in `factory/bot/` refuses a plan if any part does not have exactly twelve, each on one line with nothing left empty. It counts the lines; it cannot tell whether an answer is true. If you run the gate by hand without the bot, you can leave this out.
 
