@@ -1,4 +1,5 @@
 """The stand-in cargo must still be found, and must still refuse, when the check is shut in."""
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -34,6 +35,19 @@ class SealedCheckTest(unittest.TestCase):
         self.assertIn("outside the contract", "".join(self.faults(call.format("--release"))))
         self.assertEqual(self.faults(call.format("--locked")), [])
         self.assertTrue((self.tree / "target").is_dir())  # the stand-in really ran
+
+    def test_a_build_setting_the_tester_refuses_is_named(self):
+        call = "import os, subprocess; subprocess.run(['cargo', 'test', '--locked'], env=dict(os.environ, {}='never'))"
+        self.assertIn("CARGO_TERM_COLOR", "".join(self.faults(call.format("CARGO_TERM_COLOR"))))
+        self.assertEqual(self.faults(call.format("PLAIN_NAME")), [])
+
+    def test_the_first_piece_form_is_refused_once_it_is_bound_to_another_lock(self):
+        call = "import subprocess; subprocess.run(['cargo', 'test', '--locked'])"
+        self.rule.write_text(RULE + f"SEED_LOCK = {'0' * 64!r}\n")
+        self.assertIn("first piece", "".join(self.faults(call)))
+        (self.tree / "Cargo.lock").write_text("first")
+        self.rule.write_text(RULE + f"SEED_LOCK = {hashlib.sha256(b'first').hexdigest()!r}\n")
+        self.assertEqual(self.faults(call), [])
 
     def test_a_record_that_points_elsewhere_is_not_read(self):
         said = self.faults("import glob, os; os.symlink('/etc/passwd', glob.glob('.popcorn-cargo-*')[0] + '/refused.jsonl')")

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 
 CARGO = """#!{python} -IB
-import importlib.machinery, importlib.util, json, sys, types
+import hashlib, importlib.machinery, importlib.util, json, os, re, sys, types
 from pathlib import Path
 sys.dont_write_bytecode = True
 sys.modules["wall_tools"] = types.SimpleNamespace(ROOM_TOOLS=None, stage_target=None)
@@ -16,11 +16,21 @@ loader = importlib.machinery.SourceFileLoader("rule", {rule!r})
 rule = importlib.util.module_from_spec(importlib.util.spec_from_loader("rule", loader))
 loader.exec_module(rule)
 argv, work = sys.argv[1:], Path.cwd()
+# The tester sets these itself and stops on any other build setting (tester/prebuild_cache.py).
+given = {{"PATH", "CARGO_HOME", "CARGO_NET_OFFLINE", "CARGO_BUILD_JOBS", "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG",
+         "CARGO_LOG", "RUSTC", "CC", "AR", "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"}}
+build = re.compile("(?:CARGO_|RUST|CC$|CFLAGS$|CXX|AR$|ARFLAGS$|HOST_|TARGET_|PKG_CONFIG|LIBSQLITE)")
 if argv != ["--version"]:
     try:
+        if extra := sorted(name for name in os.environ if build.match(name) and name not in given):
+            raise ValueError("the tester allows no build setting of the check's own, remove " + ", ".join(extra))
         rule.reject_workspace_config(work)
         if argv != rule.METADATA and not rule.piece_command(argv, work):
-            rule.acceptance_target(argv, work).mkdir()  # used once, as the real build would leave it
+            target = rule.acceptance_target(argv, work)
+            first, lock = getattr(rule, "SEED_LOCK", None), work / "Cargo.lock"
+            if first and (not lock.is_file() or hashlib.sha256(lock.read_bytes()).hexdigest() != first):
+                raise ValueError("only the first piece may use this form, use the one the passed later pieces use")
+            target.mkdir()  # used once, as the real build would leave it
     except (OSError, ValueError) as error:
         with open({log!r}, "a") as file:
             file.write(json.dumps([str(error), argv, work.name]) + "\\n")
