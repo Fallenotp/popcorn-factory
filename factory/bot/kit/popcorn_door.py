@@ -44,6 +44,7 @@ STOP_GRACE = 20
 WAKE_ATTEMPTS = 15
 WAKE_INTERVAL = 60
 BUDGET_TIMEOUT = 10
+SEALED = Path(__file__).resolve().with_name("sealed_cargo_rule.py")  # present only for a sealed-Cargo project
 PROGRESS_COUNTS = ("passed", "tasks", "refused")
 TEST_PLAN = "TEST-PLAN.txt"
 LIMITS = Path(__file__).resolve().parent / "limits"
@@ -391,13 +392,18 @@ def row_faults(rows, existing, used, build, gate, repair_build=None, repair_owne
     return faults
 
 
-def write_plan(tree, build, files):
+def write_plan(tree, build, files, earlier=None):
+    """earlier: the files of the plan this one corrects. What passed parts built stays."""
     target = tree / build
     if any(p.is_symlink() for p in (target, *target.parents)):
         raise Refused("build path contains a symlink")
-    target.mkdir(parents=True, exist_ok=False)
+    for name in earlier or ():
+        (target / name).unlink()
+    target.mkdir(parents=True, exist_ok=earlier is not None)
     for name, (data, executable) in files.items():
         path = target / name
+        if earlier is not None and (path.exists() or path.is_symlink()):
+            raise Refused(f"{name} was built by a part that PASSED; a plan file cannot replace it")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         if executable:
@@ -590,6 +596,33 @@ class Door:
         return {job: data for job, data in self.jobs.items()
                 if data.get("published", {}).get("repair", {}).get("base") == base}
 
+    def dead_ids(self, repair, tip):
+        """Parts of an earlier repair that was stopped without passing: nobody owes them any more."""
+        if not repair or repair["unfinished"]:
+            return set()
+        gate = self.reference_gate()
+        return {ident for job, data in self.stopped_repairs(repair["base"]).items()
+                if job != self.job
+                for ident in data["published"]["ids"]
+                if gate.read_verdict(self.repo, tip, ident).get("verdict") != "PASSED"}
+
+    def corrects(self, tip):
+        """Of a stopped job whose plan is wrong: (rows that PASSED and stay, ids that a corrected plan replaces)."""
+        record, runs = self.data.get("published"), self.data.get("runs", [])
+        if (not record or not any(slot["go"] == "sent" for slot in runs) or not runs[-1].get("stopped")
+                or runs[-1].get("paused") or any(go_notice(slot) for slot in runs)
+                or any(alive(p) for slot in runs for p in slot["programs"].values())
+                or self.repairs_of(self.job).keys() - self.stopped_repairs(self.job).keys()):
+            return [], set()
+        gate = self.reference_gate()
+        kept = [row for row in self.rows_at(tip) if row["id"] in record["ids"]
+                and gate.read_verdict(self.repo, tip, row["id"]).get("verdict") == "PASSED"]
+        return kept, set(record["ids"]) - {row["id"] for row in kept}
+
+    def stopped_repairs(self, base):
+        return {job: data for job, data in self.repairs_of(base).items() if data.get("runs") and all(
+            slot.get("stopped") and not slot.get("paused") and not go_notice(slot) for slot in data["runs"])}
+
     def repair_source(self, tip):
         match = REPAIR.fullmatch(self.job)
         if not match or not JOB.fullmatch(base := match[1]):
@@ -614,7 +647,8 @@ class Door:
             if any(alive(p) for p in [*programs, *data.get("reviews", {}).values()]):
                 raise Refused(f"cannot repair {base}: its programs are still alive")
             if len(unfinished) == len(published["ids"]):
-                raise Refused(f"cannot repair {base}: no task has PASSED")
+                raise Refused(f"cannot repair {base}: no task has PASSED; correct the plan of {base} itself "
+                              "and publish it again")
             for job, state in self.jobs.items():
                 if job == self.job:
                     continue
@@ -643,6 +677,9 @@ class Door:
     def checked(self, base, files, faults, *, show_test_plan=False):
         gate = self.reference_gate()
         repair = self.repair_source(base)
+        kept, replaced = self.corrects(base)
+        earlier = self.data["published"]["files"] if replaced else None
+        dead = self.dead_ids(repair, base) | replaced
         if "project" in self.cfg:
             self.go_message(repair or {})
         safe_files = not faults
@@ -687,22 +724,39 @@ class Door:
                 if not unfinished:
                     family.extend(self.repairs_of(job).values())
                 ids = {ident for data in family for ident in data["published"]["ids"]
-                       if ident not in unfinished}
+                       if ident not in unfinished} - dead
                 repair_owners = [row for row in current if row["id"] in ids]
+            keep = {row["id"] for row in kept} if replaced else set()
+            faults.extend(f"tasks.json: {row['id']} has PASSED and must stay as it is"
+                          for row in kept if replaced and row not in rows)
             faults.extend(row_faults(
-                rows, current, used, self.build, gate, repair_build, repair_owners, unfinished
+                rows, [row for row in current if row["id"] not in dead | keep], used - keep, self.build, gate,
+                repair_build, repair_owners, unfinished
             ))
         exists = bool(git(self.repo, "ls-tree", base, "--", self.build).stdout)
-        if exists:
+        if exists and not replaced:
             faults.append("build directory already exists on the line")
-        if safe_files and not exists and isinstance(rows, list):
+        must_wall = sys.platform == "linux"  # an AI that reads the web wrote these tests; this user holds the keys
+        if must_wall and not gate.network_block_works():
+            faults.append("this computer cannot wall off the plan's tests: bubblewrap is missing or not allowed")
+        elif safe_files and (replaced or not exists) and isinstance(rows, list):
             for index, row in enumerate(rows, 1):
                 if not isinstance(row, dict) or not valid_done(row.get("done")):
                     continue
                 with copy_checkout(self.repo, base) as tree:
-                    write_plan(tree, self.build, files)
-                    fault = gate.run_done(row["done"], tree)
-                if fault is None:
+                    write_plan(tree, self.build, files, earlier)
+                    fault = gate.run_done(row["done"], tree, must_wall)
+                if SEALED.exists() and not faults:
+                    sys.path.insert(0, str(SEALED.parent))
+                    import sealed_check
+                    with copy_checkout(self.repo, base) as tree:
+                        write_plan(tree, self.build, files, earlier)
+                        faults.extend(f"tasks.json row {index}: {refused}"
+                                      for refused in sealed_check.faults(gate, tree, row, SEALED, must_wall))
+                if row in kept:
+                    if fault is not None:
+                        faults.append(f"tasks.json row {index}: {row['id']} has PASSED and fails the corrected tests")
+                elif fault is None:
                     faults.append(f"tasks.json row {index}: done already passes before building")
                 elif fault.startswith(("done check could not start", "done check ran longer")):
                     faults.append(f"tasks.json row {index}: {fault.split(':', 1)[0]}")
@@ -763,21 +817,26 @@ class Door:
         files, faults = self.snapshot()
         digest = fingerprint(files)
         base = self.fetch()
-        record = self.data.get("published") or self.data.get("pending")
-        if not faults and record and record["digest"] == digest and self.unchanged(record, base):
-            self.sync(base)
-            self.data["published"] = record
-            self.data.pop("pending", None)
-            self.persist()
-            print(f"{self.job} already there {record['commit']}")
-            return
+        for record in (self.data.get("published"), self.data.get("pending")):
+            if not faults and record and record["digest"] == digest and self.unchanged(record, base):
+                self.sync(base)
+                self.accept(record)
+                print(f"{self.job} already there {record['commit']}")
+                return
         rows, repair = self.checked(base, files, faults)
+        _, replaced = self.corrects(base)
+        dead = self.dead_ids(repair, base) | replaced
         self.sync(base)
         with copy_checkout(self.repo, base) as tree:
-            write_plan(tree, self.build, files)
+            write_plan(tree, self.build, files, self.data["published"]["files"] if replaced else None)
             add = Path(self.cfg["keeper"]).with_name("add_task_rows.py")
             run([self.cfg["python"], "-I", str(add), str(tree / "factory/tasks.json"),
                  str(tree / self.build / "tasks.json")])
+            if dead:  # a part that will never pass would keep the helper calling for a person on every later job
+                path = tree / "factory/tasks.json"
+                plan = json.loads(path.read_text())
+                plan["tasks"] = [row for row in plan["tasks"] if row["id"] not in dead]
+                path.write_text(json.dumps(plan, indent=1) + "\n")
             git(tree, "add", "-f", "--", self.build, "factory/tasks.json")
             git(tree, "-c", "user.name=" + identity[0], "-c", "user.email=" + identity[1],
                 "commit", "-qm", f"popcorn: publish {self.job}")
@@ -785,6 +844,8 @@ class Door:
             record = dict(commit=commit, digest=digest, ids=[row["id"] for row in rows], files=sorted(files))
             if repair:
                 record["repair"] = repair
+            if replaced:
+                record["after_runs"] = len(self.data["runs"])
             run(self.py("line_guard", "approve", "--approved", self.cfg["approved"], commit))
             self.data["pending"] = record
             self.persist()
@@ -793,11 +854,17 @@ class Door:
         observed = self.fetch()
         if not self.unchanged(record, observed):
             raise RuntimeError("remote read-back did not contain the published plan")
-        self.data["published"] = record
-        self.data.pop("pending")
-        self.persist()
+        self.accept(record)
         self.sync(observed)
         print(f"PUBLISHED {self.job} {commit}")
+
+    def accept(self, record):
+        if self.data.get("published") not in (None, record):  # a corrected plan is read back and sent anew
+            for key in ("ask", "last", "last_run"):
+                self.data.pop(key, None)
+        self.data["published"] = record
+        self.data.pop("pending", None)
+        self.persist()
 
     def unchanged(self, record, tip, build=None):
         build = build or self.build
@@ -1864,7 +1931,7 @@ def carry_keeper_state(previous: Path, state: Path) -> None:
 
 
 def rebase_keeper_times(memory: dict[str, Any], attempts: list[dict[str, Any]]) -> None:
-    fields = [(memory, key) for key in ("started_at", "last_change", "box_unread_since")
+    fields = [(memory, key) for key in ("started_at", "last_change", "box_unread_since", "listened_at")
               if key in memory]
     first_seen = memory.get("first_seen", {})
     fields.extend((first_seen, key) for key in first_seen)

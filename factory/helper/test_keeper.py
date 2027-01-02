@@ -957,6 +957,44 @@ class TickTest(unittest.TestCase):
         self.tick()
         self.assertEqual(self.attempts()[0]["status"], "ARRIVED")
 
+    def later(self, text, after):
+        """Dot first answers something harmless, then this, in the same thread."""
+        self.args.project, self.args.job = "Maple Studio", "example-job"
+        self.tick()
+        self.now += 60
+        self.slack = (0, {"ts": str(self.wall + 30), "text": f"KEEPER {self.reply_code} checking"})
+        self.tick()
+        self.slack = (0, {"ts": str(self.wall + after), "text": text.format(code=self.reply_code)})
+        return lambda: [json.loads(line)["reply"] for line in (self.state / "keeper-log.jsonl").read_text().splitlines()
+                        if "BLOCKED" in json.loads(line).get("reply", "")]
+
+    def test_blocked_said_after_a_first_answer_is_heard_once_and_in_full(self):
+        blocked = self.later("KEEPER {code} BLOCKED a " + "x" * 900, 3600)
+        for _ in range(4):
+            self.now += keeper.LISTEN_EVERY
+            self.tick()
+        self.assertEqual(blocked(), [f"KEEPER {self.reply_code} BLOCKED a " + "x" * 900])
+        self.assertEqual(self.attempts()[0]["status"], "ARRIVED")
+
+    def test_listening_reads_seldom_and_leaves_other_answers_alone(self):
+        blocked = self.later("KEEPER {code} started, not BLOCKED", 150)
+
+        def reads():
+            return sum(command[2] == "last-reply" for command in self.commands)
+
+        before = reads()
+        self.tick()
+        self.assertEqual(reads(), before)
+        self.now += keeper.LISTEN_EVERY
+        self.tick()
+        self.tick()
+        self.assertEqual(reads(), before + 1)
+        self.slack = (1, "")
+        self.now += keeper.LISTEN_EVERY
+        self.assertNotIn("slack_exit", self.tick())
+        self.assertNotIn("started", (self.state / "keeper-log.jsonl").read_text())
+        self.assertEqual((blocked(), self.attempts()[0]["status"]), ([], "ARRIVED"))
+
     def test_press_without_complete_look_still_requires_slack(self):
         self.dot[1]["seen"] = False
         first = self.tick()

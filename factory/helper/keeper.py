@@ -55,6 +55,7 @@ REFUSED_WAIT = 15 * 60    # a refused task with no new push for this long
 GATE_WAIT = 12 * 60       # a pushed tip the gate has not judged for this long: our problem, not Dot's
 NUDGES = 3                # "carry on" attempts with no push in between before the keeper goes quiet
 REPLY_WAIT = 3 * 60       # time allowed for Dot to answer in Slack
+LISTEN_EVERY = 5 * 60     # after Dot's first answer, look this often for a later BLOCKED
 DELIVER_TIMEOUT = 6 * 60  # slow typing: slack_window stops pressing at 270 s and finishes inside this
 READ_TIMEOUT = 150        # window reads plus opening one thread
 TAIL = 30 * 60            # keep watching for plan changes after every task passes
@@ -70,6 +71,7 @@ BOX_UNREAD = "the Slack box could not be read for 20 minutes: nothing sent, stil
 MARKER = "Popcorn factory line"  # in every sentence and in the start message: how the sender knows Dot's conversation
 ID = re.compile(r"[a-z0-9_-]{1,40}")       # task ids: the only thing ever filled into a sentence
 SHA = re.compile(r"[0-9a-f]{40}")
+BLOCKED = re.compile(r"KEEPER(?: \S+)? BLOCKED\b")  # Dot cannot go on, and says why
 BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 
 MESSAGES = {
@@ -503,7 +505,23 @@ def settle_unclear(ledger, ledger_file, facts, now, entry, state, project=None):
         ledger[i] = updated
 
 
-def check_reply(attempt, now, entry, state, project=None):
+def listen_on(ledger, ledger_file, facts, now, entry, state, memory, project=None):
+    """Dot may answer "checking" first and BLOCKED later: keep looking, reading only, until the job moves."""
+    last = ledger[-1]
+    if (last.get("status") != "ARRIVED" or "sent_at" not in last or last.get("blocked") or last["at"] < _activity(facts)
+            or now - max(last["arrived_at"], memory.get("listened_at", 0)) < LISTEN_EVERY):
+        return
+    memory["listened_at"] = now
+    heard = {}  # a look that fails is no news: the next one tries again
+    check_reply(last, now, heard, state, project, late=True)
+    if BLOCKED.match(heard.get("reply", "")):
+        # Said before it is marked as said: a crash can repeat this line, never lose it.
+        _log(state, {**entry, "reply": heard["reply"], "rule": last["rule"]})
+        ledger[-1] = {**last, "blocked": True}
+        append_ledger(ledger_file, ledger[-1])
+
+
+def check_reply(attempt, now, entry, state, project=None, late=False):
     """Poll once. The monotonic deadline controls waiting, Slack timestamps control proof."""
     after = attempt["sent_at"]
     expired = now - attempt["until"] >= REPLY_WAIT
@@ -530,8 +548,8 @@ def check_reply(attempt, now, entry, state, project=None):
                 if not isinstance(text, str) or not isinstance(ts, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", ts):
                     raise ValueError("invalid Slack reply")
                 elapsed = Decimal(ts) - Decimal(after)
-                if 0 < elapsed <= REPLY_WAIT and re.match(r"^KEEPER\b", text):
-                    entry["reply"] = text[:300]
+                if 0 < elapsed and (late or elapsed <= REPLY_WAIT) and re.match(r"^KEEPER\b", text):
+                    entry["reply"] = text[:1500 if BLOCKED.match(text) else 300]
                     return {**attempt, "status": "ARRIVED", "pending": False,
                             "arrived_at": min(now, attempt["until"] + float(elapsed))}
             if expired:
@@ -639,6 +657,9 @@ def _tick(args, state, send):
             if entry.get("slack_exit") == SIGN_IN:
                 _log(state, entry)
                 return entry
+            if ledger:
+                listen_on(ledger, ledger_file, facts, now, entry, state, memory, project)
+                save_json(memory_file, memory)
         last_arrived = next((e["arrived_at"] for e in reversed(ledger) if e.get("status") == "ARRIVED"), None)
         choice = decide(facts, now, ledger, last_arrived, ledger[-1] if ledger else None)
         if choice and choice[1] is None:

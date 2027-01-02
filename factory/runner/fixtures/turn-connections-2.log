@@ -1,0 +1,3 @@
+The door is busy with sampleapp-reindex, which is still running its keeper and line_guard. The job I was given, sampleapp-connections, is last in the queue and hasn't started. The door runs one job at a time, and the runner starts the next one, so I'm not starting anything.
+
+RUNNER: WAIT (the door is busy)

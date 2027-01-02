@@ -1,0 +1,31 @@
+Running job sampleapp-reindex
+sampleapp-access keeper ended
+sampleapp-access person ended
+sampleapp-access line_guard ended
+sampleapp-access last result DONE
+sampleapp-documents keeper ended
+sampleapp-documents person ended
+sampleapp-documents line_guard ended
+sampleapp-documents last result DONE
+sampleapp-foundation keeper ended
+sampleapp-foundation person ended
+sampleapp-foundation line_guard ended
+sampleapp-foundation paused: budget
+sampleapp-foundation last result PERSON person exit 3 2026-12-31T06:56:28+00:00 needs a person: DOT_UNREACHED
+sampleapp-manifest keeper ended
+sampleapp-manifest person ended
+sampleapp-manifest line_guard ended
+sampleapp-manifest last result DONE
+sampleapp-public keeper ended
+sampleapp-public person ended
+sampleapp-public line_guard ended
+sampleapp-public last result DONE
+sampleapp-records keeper ended
+sampleapp-records person ended
+sampleapp-records line_guard ended
+sampleapp-records last result DONE
+sampleapp-reindex keeper alive
+sampleapp-reindex person ended
+sampleapp-reindex line_guard alive
+sampleapp-reindex last result DONE
+Queue sampleapp-documents, sampleapp-records, sampleapp-access, sampleapp-manifest, sampleapp-public, sampleapp-reindex, sampleapp-connections, sampleapp-caps, sampleapp-words

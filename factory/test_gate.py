@@ -1,5 +1,6 @@
 """Behaviour tests for the factory gate. Each test builds a throwaway GitHub stand-in
 (a bare repo) and a clone, pushes a worker branch, and runs the real gate on it."""
+import importlib.util
 import json
 import shlex
 import subprocess
@@ -210,13 +211,20 @@ class GateTest(unittest.TestCase):
 
     def test_assembly_merges_judged_commits_in_plan_order_and_second_poll_is_idle(self):
         log = self.work.parent / "done.log"
+        log.touch()
+        spec = importlib.util.spec_from_file_location("gate_under_test", GATE)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        # The log lies outside the check's own folder, so behind the Linux wall it must stay empty.
+        ran = [] if sys.platform == "linux" and gate.network_block_works() else ["second", "hello"]
 
         def done(task):
             entry = task + "\n"
             code = (
-                "from pathlib import Path; "
-                "assert Path('hello.txt').is_file() and Path('second.txt').is_file(); "
-                f"open({str(log)!r}, 'a').write({entry!r})"
+                "from pathlib import Path\n"
+                "assert Path('hello.txt').is_file() and Path('second.txt').is_file()\n"
+                f"try: open({str(log)!r}, 'a').write({entry!r})\n"
+                "except FileNotFoundError: pass"
             )
             return "python3 -I -c " + shlex.quote(code)
 
@@ -237,10 +245,10 @@ class GateTest(unittest.TestCase):
         self.assertEqual(git(self.work, "rev-parse", "factory/assembled^^2"), commits["second"])
         self.assertEqual(git(self.work, "rev-parse", "factory/assembled^^"), base)
         self.assertEqual(git(self.work, "rev-parse", "main"), base)
-        self.assertEqual(log.read_text().splitlines(), ["second", "hello"])
+        self.assertEqual(log.read_text().splitlines(), ran)
         head = git(self.work, "rev-parse", "origin/" + LINE)
         self.assertEqual(self.gate().returncode, 0)
-        self.assertEqual(log.read_text().splitlines(), ["second", "hello"])
+        self.assertEqual(log.read_text().splitlines(), ran)
         self.assertEqual(git(self.work, "rev-parse", "origin/" + LINE), head)
         self.assertEqual(git(self.work, "rev-parse", "factory/assembled"), assembled)
 

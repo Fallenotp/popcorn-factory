@@ -3,6 +3,7 @@
 
 import importlib.util
 import json
+import os
 import re
 import shlex
 import sys
@@ -21,8 +22,16 @@ def main(argv):
     guard.GUARD = str(HERE / "popcorn_guard.py")
     guard.DOOR = str(HERE / "popcorn_door.py")
 
+    planning = os.environ.get("POPCORN_PLANNING", "").split()  # set by the runner: all a planning turn may write
+
     def own_files(home, inputs):
         filename = inputs.get("file_path")
+        if planning and isinstance(filename, str):
+            path, base = Path(filename).resolve(), Path(home).resolve()
+            for part in planning:
+                if path == base / part or (part.endswith("/**") and base / part[:-3] in path.parents):
+                    return None
+            return "a planning turn may only write the map and the plan of its own job"
         if isinstance(filename, str) and Path(filename).is_absolute():
             base = Path(home).resolve()
             path = Path(filename)
@@ -45,6 +54,8 @@ def main(argv):
         if reason := guard.door_only(home, inputs):
             return reason
         args = shlex.split(inputs["command"])[4:]
+        if planning and args[:1] not in (["status"], ["check"]):
+            return "a planning turn may only use the Popcorn door for status and check"
         if args[:1] == ["video"]:
             if len(args) == 3 and args[1] == "--job" and re.fullmatch(r"[a-z]+(?:-[a-z]+){1,5}", args[2]):
                 return None
@@ -65,6 +76,8 @@ def main(argv):
     guard.go_between = lambda home, why: f"{why.replace('Noodle', 'Popcorn')}. Use the Popcorn door: {guard.door_line(home, 'status')}"
     guard.TOOLS.update(Write=own_files, Edit=own_files, Bash=door_command)
     guard.TOOLS.pop("Skill", None)
+    if planning:
+        guard.TOOLS["WebSearch"] = guard.allow
     return guard.main(argv)
 
 

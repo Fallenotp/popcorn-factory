@@ -86,20 +86,36 @@ def scope_faults(task_id, tasks, changed, passed):
 NO_NETWORK = ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)"]
 
 
+def walled(argv, cwd):
+    """The command shut in. On Linux it sees the system's programs and its own folder: no home, no keys, no
+    sockets, no network, no other process. On a Mac only the network is closed."""
+    if sys.platform != "linux":
+        return [*NO_NETWORK, *argv]
+    words = ["/usr/bin/bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr"]
+    for name in ("bin", "lib", "lib64"):
+        words += ["--symlink", f"usr/{name}", f"/{name}"]
+    for name in ("/etc/alternatives", "/etc/ld.so.cache"):
+        words += ["--ro-bind-try", name, name]
+    return [*words, "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--bind", str(cwd), str(cwd),
+            "--chdir", str(cwd), "--", *argv]
+
+
 def network_block_works():
     """The wrapper is killed when the gate itself already runs inside a sandbox; then run without it."""
     try:
-        return subprocess.run([*NO_NETWORK, "/usr/bin/true"], capture_output=True, timeout=10).returncode == 0
+        with tempfile.TemporaryDirectory() as empty:
+            return subprocess.run(walled(["/usr/bin/true"], Path(empty).resolve()), capture_output=True,
+                                  timeout=10).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def run_done(command, cwd):
+def run_done(command, cwd, must_wall=False):
     """Run the plan's done command (trusted: it comes from the line branch) on the merged result."""
     argv = shlex.split(command)
-    # shortcut: no-network sandbox only where macOS provides it; add a container if workers become untrusted.
-    if network_block_works():
-        argv = [*NO_NETWORK, *argv]
+    # shortcut: without must_wall it runs open where no wall works. The door always asks for the wall on Linux.
+    if must_wall or network_block_works():
+        argv = walled(argv, Path(cwd).resolve())
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(cwd), "PYTHONDONTWRITEBYTECODE": "1"}
     try:
         run = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=CHECK_SECONDS)
@@ -107,6 +123,8 @@ def run_done(command, cwd):
         return f"done check ran longer than {CHECK_SECONDS} seconds"
     except OSError as exc:
         return f"done check could not start: {exc}"
+    if run.returncode and run.stderr.startswith("bwrap: "):
+        return f"done check could not start: {run.stderr.strip()[-300:]}"
     if run.returncode:
         return f"done check failed (exit {run.returncode}): {(run.stdout + run.stderr).strip()[-600:]}"
     return None

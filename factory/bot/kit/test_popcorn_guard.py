@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -30,10 +31,36 @@ class GuardTest(unittest.TestCase):
         (kit / "kit.json").write_text(json.dumps({"bot_guard": str(self.reference)}))
 
     def call(self, payload, mode="pre", script=None):
+        env = {**os.environ, "POPCORN_PLANNING": getattr(self, "planning", "")}
         return subprocess.run([HOOK_PYTHON, "-I", "-B", str(script or self.guard),
                                mode, "--home", str(self.home)],
                               input=payload if isinstance(payload, str) else json.dumps(payload),
-                              capture_output=True, text=True, timeout=15)
+                              capture_output=True, text=True, timeout=15, env=env)
+
+    def test_a_planning_turn_is_held_to_its_own_files_and_to_looking(self):
+        door = f"{HOOK_PYTHON} {self.guard.with_name('popcorn_door.py')} --home {self.home}"
+        self.rule(2, "WebSearch", query="x")
+        self.rule(0, "Write", file_path=str(self.home / "plans/other-job/SPEC.md"), content="x")
+        self.planning = "plans/MAP.json plans/app-notes/**"
+        self.rule(0, "WebSearch", query="x")
+        for name in ("plans/MAP.json", "plans/app-notes/SPEC.md", "plans/app-notes/tests/test_a.py"):
+            self.rule(0, "Write", file_path=str(self.home / name), content="x")
+        for name in ("plans/QUEUE.txt", "plans/other-job/SPEC.md", "plans/app-notes/../QUEUE.txt", "plans/app-notes",
+                     "plans/app-notes-two/SPEC.md", "MEMORY.md", "memory/a.md", "popcorn.json"):
+            with self.subTest(name):
+                self.refused("Write", file_path=str(self.home / name), content="x")
+        (self.home / "plans/app-notes").mkdir()
+        (self.home / "plans/app-notes/way-out").symlink_to(self.home)
+        self.refused("Write", file_path=str(self.home / "plans/app-notes/way-out/popcorn.json"), content="x")
+        self.rule(0, "Bash", command=f"{door} check --job app-notes")
+        for verb in ("publish", "ask", "go", "result", "review", "stop"):
+            with self.subTest(verb):
+                self.refused("Bash", command=f"{door} {verb} --job app-notes")
+
+    def refused(self, tool, **inputs):
+        run = self.call({"tool_name": tool, "tool_input": inputs})
+        self.assertEqual(run.returncode, 2, run.stderr)
+        self.assertIn("planning turn may only", run.stderr)
 
     def rule(self, code, tool, **inputs):
         run = self.call({"tool_name": tool, "tool_input": inputs})

@@ -1,0 +1,12 @@
+project: popcorn factory
+made by: Claude traffic cop chat
+# Builds may run on another computer. These files stay on the Mac.
+send: .
+leave out: PLAN-AND-TRACKER.md
+leave out: factory/PLAN.md
+leave out: docs/page-assets/web/cheesy-popcorn.jpg
+leave out: docs/page-assets/web/popcorn-kernels-34913464381.jpg
+leave out: docs/pictures/jost-latin.woff2
+# Look like mail addresses and are not: a made-up web link in a test, and the name of a git setting.
+fine: factory/helper/test_chrome_hand.py | mail address | owner@app.slack.com
+fine: factory/tester/test_projects.py | mail address | url.git@github.com

@@ -1,0 +1,19 @@
+[Unit]
+Description=Popcorn starts the next sampleapp job on its list
+After=network-online.target popcorn-chrome.service
+Wants=network-online.target
+[Service]
+User=popcorn
+Group=popcorn
+Slice=popcorn.slice
+StateDirectory=popcorn-runner-sampleapp
+StateDirectoryMode=0750
+UMask=0027
+ExecStart=/usr/bin/python3 -EB /opt/popcorn-factory/factory/runner/popcorn_runner.py --home /home/popcorn/popcorn-door-sampleapp --state /var/lib/popcorn-runner-sampleapp --etc /etc/popcorn-runner --name sampleapp --plan /home/popcorn/sampleapp-line/plan/owner --python /usr/bin/python3
+# The door's keeper and watchers live on when the runner restarts; the bot itself dies with it (setpriv).
+KillMode=process
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+[Install]
+WantedBy=multi-user.target
