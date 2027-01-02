@@ -705,6 +705,36 @@ class DoorTest(unittest.TestCase):
         self.assertEqual(output[-1], "DONE")
         self.assertNotIn("check-together REFUSED", output)
 
+    def person_note(self, run, text):
+        """The person watcher of one run ended with a call for a person."""
+        state = self.home / "state" / JOB / "job.json"
+        data = json.loads(state.read_text())
+        log = self.home / "state" / JOB / f"note-{run}.log"
+        log.write_text(text + "\n")
+        log.with_suffix(".log.exit").write_text("3")
+        data["runs"][run]["programs"]["person"] = dict(pid=0, identity=[], log=str(log))
+        state.write_text(json.dumps(data))
+
+    def test_a_call_for_a_person_ends_with_its_plan_or_when_every_part_passed(self):
+        self.blocked_plan()
+        self.door("go", 0)
+        self.land_blocked_parts()
+        self.door("stop", 0)
+        self.person_note(0, "needs a person: check-together")
+        self.assertIn("PERSON person exit 3 needs a person: check-together", self.door("result", 0))
+        self.corrected_plan()
+        self.door("publish", 0)
+        self.assertNotIn("PERSON", self.door("result", 0))
+        self.door("ask", 0)
+        self.door("answer", 0)
+        self.door("go", 0)
+        self.door("stop", 0)
+        self.person_note(1, "needs a person: check-together-again")
+        self.assertIn("PERSON person exit 3 needs a person: check-together-again", self.door("result", 0))
+        self.git(self.clone, "pull", "-q", "origin", LINE)
+        self.judge_task("check-together-again", "ready.txt", "ready")
+        self.assertNotIn("PERSON", self.door("result", 0))
+
     def test_corrected_plan_when_no_part_has_passed(self):
         self.blocked_plan()
         self.door("go", 0)

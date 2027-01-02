@@ -15,6 +15,7 @@ HOME = Path("/home/popcorn")
 SETPRIV = Path("/usr/bin/setpriv")
 REVIEW_SECONDS = 3600
 OUTPUT_LIMIT = 1024 * 1024
+FILE_LIMIT = 64 * 1024 * 1024  # any one file Grok writes, its own session notes included
 VERDICTS = {"VERDICT: PASS", "VERDICT: FIX FIRST"}
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
 
@@ -67,7 +68,7 @@ def command(checkout: Path, private_tmp: Path, focus: str) -> list[str]:
 
 
 def cap_output() -> None:
-    resource.setrlimit(resource.RLIMIT_FSIZE, (OUTPUT_LIMIT, OUTPUT_LIMIT))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
 
 
 def single_verdict(payload: bytes) -> bool:

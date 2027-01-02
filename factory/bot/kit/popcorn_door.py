@@ -1480,6 +1480,9 @@ class Door:
                 lines.insert(-1, video)
         lines.extend(notice for slot in runs if (notice := go_notice(slot)))
         alerts = self.worker_alerts(runs, complete)
+        # A call for a person is about a part: it ends when the plan was corrected or every part passed.
+        since = runs[self.data["published"].get("after_runs", 0):]
+        alerts["PERSON"] = [] if complete else self.worker_alerts(since, complete)["PERSON"]
         for group in alerts.values():
             lines.extend(group)
         if review and not verdict and not alive(review):

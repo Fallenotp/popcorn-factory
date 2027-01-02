@@ -48,6 +48,7 @@ class ReviewRunnerTest(unittest.TestCase):
             "if prompt == 'slow': time.sleep(30)\n"
             "print('diagnostic', file=sys.stderr)\n"
             "if prompt == 'oversize': print('x' * 3000000)\n"
+            "if prompt == 'long': open(os.environ['HOME'] + '/.grok/updates', 'w').write('x' * 3000000)\n"
             "if prompt == 'fence': print('```')\n"
             "if prompt == 'multiple': print('VERDICT: FIX FIRST')\n"
             "print('Explanation stays byte-for-byte.')\n"
@@ -125,6 +126,10 @@ class ReviewRunnerTest(unittest.TestCase):
         with patch.object(runner, "REVIEW_SECONDS", 0.1):
             with self.assertRaisesRegex(runner.Refused, "timed out"):
                 self.run_review("slow")
+
+    def test_a_long_review_may_keep_its_own_notes(self):
+        (self.home / ".grok").mkdir(exist_ok=True)
+        self.assertIn(b"VERDICT: PASS", self.run_review("long"))
 
     def test_oversize_output_is_refused(self):
         with self.assertRaisesRegex(runner.Refused, "exceeded the output limit"):
