@@ -1,0 +1,3 @@
+The build passed, and I started the Grok review of `sampleapp-documents`. An earlier status line said the reviewer had died, so this is a fresh run. The door is now busy with the review. I'm not running `wait`, because the runner waits for me.
+
+RUNNER: WAIT (review running for sampleapp-documents)

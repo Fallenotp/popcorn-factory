@@ -39,7 +39,7 @@ This step needs Dot, OpenAI's AI agent, in a Slack chat, with permission to read
 
 The code Dot's helpers write runs on your computer when the gate tests it. Use a copy of the repo with nothing private in it.
 
-The bot that does all this for you is in [`factory/bot/`](factory/bot/README.md), but it needs pieces that are not in this repo. Start by hand.
+To have all of this done for you, from a whole plan to the finished thing, give your AI [the setup instructions](SETUP-FOR-AGENTS.md) and tell it to follow every step.
 
 ## If something goes wrong
 

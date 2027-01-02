@@ -284,13 +284,14 @@ class LinuxProcessTest(unittest.TestCase):
     def test_resume_rebases_keeper_state_after_a_linux_reboot(self):
         previous = self.proc / "previous"
         previous.mkdir()
-        (previous / "memory.json").write_text(json.dumps({"boot": "previous-boot", "started_at": 200}))
+        (previous / "memory.json").write_text(json.dumps(
+            {"boot": "previous-boot", "started_at": 200, "listened_at": 290}))
         (previous / "ledger.jsonl").write_text('{"at": 300}\n')
         resumed = self.proc / "resumed"
         with patch.object(popcorn_door.time, "monotonic", return_value=150):
             popcorn_door.carry_keeper_state(previous, resumed)
         self.assertEqual(json.loads((resumed / "memory.json").read_text()),
-                         {"boot": "first-boot", "started_at": 50})
+                         {"boot": "first-boot", "started_at": 50, "listened_at": 140})
         self.assertEqual(json.loads((resumed / "ledger.jsonl").read_text()), {"at": 150})
 
 
@@ -667,6 +668,98 @@ class DoorTest(unittest.TestCase):
         refuse("programs are still alive")
         self.door("stop", 0)
         refuse("no task has PASSED")
+
+    def corrected_plan(self, last="check-together-again"):
+        """The test of the last part was wrong: it asked for a greeting no earlier part may write."""
+        path = self.plan / "tests/test_together.py"
+        path.write_text(path.read_text().replace("hello!", "hello"))
+        rows = json.loads((self.plan / "tasks.json").read_text())
+        rows[-1]["id"] = last
+        self.rows(*rows)
+        return rows
+
+    def line_ids(self):
+        return [row["id"] for row in json.loads(self.git(self.remote, "show", f"{LINE}:factory/tasks.json"))["tasks"]]
+
+    def test_corrected_plan_replaces_the_unfinished_part_and_keeps_the_passed(self):
+        self.blocked_plan()
+        self.door("go", 0)
+        self.land_blocked_parts()
+        self.door("stop", 0)
+        self.corrected_plan()
+        self.door("publish", 0)
+        self.assertEqual(self.line_ids(), [TASK, "write-title", "write-footer", "check-together-again"])
+        self.assertNotIn("hello!", self.git(self.remote, "show", f"{LINE}:{BUILD}/tests/test_together.py"))
+        self.assertEqual(self.git(self.remote, "show", f"{LINE}:{BUILD}/greet.txt"), "hello")
+        self.assertIn("already there", self.door("publish", 0))
+        self.assertIn("answer must record a reply", self.door("go", 2))
+        self.door("ask", 0)
+        self.door("answer", 0)
+        self.door("go", 0)
+        self.git(self.clone, "pull", "-q", "origin", LINE)
+        self.judge_task("check-together-again", "ready.txt", "ready")
+        self.timed_door("wait", "--minutes", "1")
+        self.door("review", 0)
+        self.finish_review()
+        output = self.door("result", 0).splitlines()
+        self.assertEqual(output[-1], "DONE")
+        self.assertNotIn("check-together REFUSED", output)
+
+    def test_corrected_plan_when_no_part_has_passed(self):
+        self.blocked_plan()
+        self.door("go", 0)
+        self.door("stop", 0)
+        rows = json.loads((self.plan / "tasks.json").read_text())
+        self.rows(rows[0] | dict(id="whole-greeting"))
+        for name in ("title", "footer", "together"):
+            (self.plan / f"tests/test_{name}.py").unlink()
+        self.door("publish", 0)
+        self.assertEqual(self.line_ids(), ["whole-greeting"])
+        listed = self.git(self.remote, "ls-tree", "-r", "--name-only", LINE, "--", BUILD)
+        self.assertNotIn("test_together", listed)
+        state = json.loads((self.home / "state" / JOB / "job.json").read_text())
+        self.assertEqual(state["published"]["ids"], ["whole-greeting"])
+        self.assertEqual(state["published"]["after_runs"], 1)
+        self.assertNotIn("ask", state)
+
+    def test_corrected_plan_that_landed_before_a_crash_is_picked_up(self):
+        self.blocked_plan()
+        self.door("go", 0)
+        self.land_blocked_parts()
+        self.door("stop", 0)
+        path = self.home / "state" / JOB / "job.json"
+        before = json.loads(path.read_text())
+        self.corrected_plan()
+        self.door("publish", 0)
+        after = json.loads(path.read_text())
+        path.write_text(json.dumps(before | {"pending": after["published"]}))
+        self.assertIn("already there", self.door("publish", 0))
+        self.assertEqual(json.loads(path.read_text()), after)
+
+    def test_corrected_plan_refuses_what_would_hide_or_lose_work(self):
+        self.blocked_plan()
+        self.controls(keeper=[None, 0])
+        self.door("go", 0)
+        self.land_blocked_parts()
+        rows = self.corrected_plan()
+        self.assertIn("already exists on the line", self.door("publish", 2))
+        self.door("stop", 0)
+        tip = self.tip()
+        stays = f"{TASK} has PASSED and must stay as it is"
+        for reason, changed in (
+            ("id used before", [*rows[:-1], rows[-1] | {"id": "check-together"}]),
+            (stays, [rows[0] | {"done": rows[1]["done"]}, *rows[1:]]),
+            (stays, rows[1:]),
+        ):
+            with self.subTest(reason=reason):
+                self.rows(*changed)
+                self.assertIn(reason, self.door("publish", 2))
+        self.rows(*rows)
+        (self.plan / "tests/test_check.py").write_text("raise SystemExit(1)\n")
+        self.assertIn(f"{TASK} has PASSED and fails the corrected tests", self.door("publish", 2))
+        (self.plan / "greet.txt").write_text("mine")
+        self.assertIn("greet.txt", self.door("publish", 2))
+        self.assertEqual(self.tip(), tip)
 
     def test_blocked_repair_scope_and_ordinary_follow_up(self):
         repair = JOB + "-fix"

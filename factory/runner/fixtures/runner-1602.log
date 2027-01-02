@@ -1,0 +1,13 @@
+2027-01-01T16:01:04Z sampleapp-reindex wait ended: DONE: run result
+2027-01-01T16:01:14Z sampleapp-reindex bot turn 4 starts
+2027-01-01T16:01:23Z sampleapp-reindex bot turn 4 ended: exit 0, MORE
+2027-01-01T16:01:34Z sampleapp-connections bot turn 1 starts
+2027-01-01T16:01:44Z sampleapp-connections bot turn 1 ended: exit 0, WAIT
+2027-01-01T16:01:54Z sampleapp-connections is busy: waiting without the model
+2027-01-01T16:01:54Z sampleapp-connections wait ended: nothing to wait for
+2027-01-01T16:02:05Z sampleapp-connections bot turn 2 starts
+2027-01-01T16:02:09Z sampleapp-connections bot turn 2 ended: exit 0, WAIT (the door is busy)
+2027-01-01T16:02:19Z sampleapp-connections wait ended: nothing to wait for
+2027-01-01T16:02:30Z sampleapp-connections bot turn 3 starts
+2027-01-01T16:02:36Z sampleapp-connections bot turn 3 ended: exit 0, WAIT
+2027-01-01T16:02:46Z sampleapp-connections is held: 3 turns changed nothing

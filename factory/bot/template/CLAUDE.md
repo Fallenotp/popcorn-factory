@@ -1,6 +1,6 @@
 # Popcorn Factory bot
 
-Your shared rules are pulled in by the next line. They are the only copy.
+The rules are pulled in by the next line. They are the only copy.
 
 @{{RULES}}
 
@@ -23,6 +23,8 @@ Run it as one line, with nothing joined to it. `DOOR` below means `{{PY}} {{DOOR
 | 6 | `DOOR result --job JOB` | Shows each part, the whole build, and any alarm |
 | 7 | `DOOR review --job JOB` | Gets the finished code checked by Grok |
 | Wait | `DOOR wait --job JOB` | Waits until Dot answers, the build passes, the review is in, or something goes wrong. Run it in the background |
+| 8 | `DOOR video --job JOB` | Films the finished page. Only for a plan with `video.json` |
+| Back | `DOOR resume` | After a restart: starts running jobs again. Never sends a second GO |
 | Stop | `DOOR stop` | Stops the gate, helper and alarm |
 
 ## Steps, start to end
@@ -35,9 +37,14 @@ Run it as one line, with nothing joined to it. `DOOR` below means `{{PY}} {{DOOR
 6. When it matches, run `go`, then `wait` in the background again.
 7. Run `result` each time you are woken or look. If nothing is finished and nothing is wrong, run `wait` in the background again. A line that says PERSON or ALARM comes first in what you tell the owner.
 8. When every part and the whole build have passed, run `review`, then `wait` in the background. If it says FIX FIRST, run `stop --job JOB`, then write one repair job named JOB-fix (then JOB-fix-two, JOB-fix-three) and start at step 3. A repair keeps its own `SPEC.md`, `tests/` and `tasks.json`. Its rows may change the first job's program files, never its plan or tests, and `needs` must name every task that owns a file it changes. After three repairs that still say FIX FIRST, stop and say what keeps failing.
-   - Blocked job: if a part cannot pass because of the plan or a part that already passed, run `stop --job JOB`, then write the same kind of repair job. It needs no review first. It may change only files owned by parts that PASSED, and it also finishes the blocked job's unfinished parts. Keep the published plan and its tests as they are.
+   - Blocked job, because a part that already passed is wrong: run `stop --job JOB`, then write the same kind of repair job. It needs no review first. It may change only files owned by parts that PASSED, and it also finishes the blocked job's unfinished parts.
+   - Blocked job, because the plan or a test in it is wrong: run `stop --job JOB`, correct the plan in `{{HOME}}/plans/JOB/` itself and start again at step 3. Give every part that has not PASSED a new id. Keep each row that PASSED word for word. Change only what is wrong: a test may never be made easier than the owner's plan asks.
    - In every plan: each rule a test checks must be written in `SPEC.md`, and it must be tested in the `done` of the part that owns the file.
+   - A job with a page, only when `popcorn.json` names a `video` program: put `video.json` in the plan: `page` is the page's folder inside the build, `clicks` is a list of `name`, `target` and `visible` (what to press, and what must then show; it must not show before the press). When `result` or `wait` says the video is missing, run `video --job JOB`, then `result`. If it prints VIDEO failed because the page is wrong, that is a FIX FIRST: write a repair job.
+   - A line that starts with BUDGET spent: the job is paused. Write it once in `MEMORY.md` and say it to the owner. Only the owner gives more. Start nothing for that job.
+   - Back after a restart: run `status`, then go on at the step the job is at.
 9. Say done only when `result` prints DONE.
+   - More than one job, and no runner service started you: before you start the first, write every job name in order, one on a line, in `{{HOME}}/plans/QUEUE.txt`. When `result` prints `NEXT <job>` above DONE, write one line in `MEMORY.md` and stop: the runner service starts that job. A line that says QUEUE fault: mend the list, then run `result` again.
 10. Put what the next chat needs in `{{HOME}}/MEMORY.md`. One line per fact, with the date.
 
 ## Where everything is
@@ -54,3 +61,5 @@ Run it as one line, with nothing joined to it. `DOOR` below means `{{PY}} {{DOOR
 Read only what the step needs.
 
 A check stops you from doing anything but reading, writing in `plans/`, `memory/` and `MEMORY.md`, and running your one command. If it refuses you, it is right.
+
+When the runner service started you, never run `wait`: end your turn and the runner waits for you.

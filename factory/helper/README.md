@@ -36,6 +36,9 @@ that only the gate uses. Add `--run-gate factory/gate.py` to run the gate too.
 
 Leave off `--send` for a dry run, or use `--watch` to log mock sends.
 
+After Dot's first answer the keeper looks again every 5 minutes, reading only,
+for an answer with the same code that says BLOCKED. It logs that answer once.
+
 In a second terminal, watch the same state folder.
 
     python3 -I -B factory/helper/keeper.py --wait-for-person --state DIR

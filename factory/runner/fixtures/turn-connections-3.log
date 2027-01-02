@@ -1,0 +1,3 @@
+The door is busy. `sampleapp-reindex` is still running: its keeper and line guard are alive, though its last result says DONE. `sampleapp-connections` hasn't been started, and the door runs one job at a time. I haven't run any step for it.
+
+RUNNER: WAIT
